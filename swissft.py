@@ -1,10 +1,16 @@
-"""Swissft — canivete suíço de ferramentas de vídeo e PDF (interface para FFmpeg e PyMuPDF)."""
+"""Swissft — canivete suíço de vídeo, imagem e PDF (interface para FFmpeg, Pillow e PyMuPDF).
+
+Sem argumentos abre a interface; com argumentos roda a CLI (veja cli.py).
+"""
+import sys
+
 import customtkinter as ctk
 from tkinterdnd2 import TkinterDnD
 
 from config_manager import ConfigManager
 from core.ffmpeg import missing_binaries
 from tabs.config_tab import ConfigTab
+from tabs.image_split_tab import ImageSplitTab
 from tabs.pdf_tab import PDFSplitTab
 from tabs.video_resize_tab import VideoResizeTab
 from tabs.video_rotate_tab import VideoRotateTab
@@ -15,14 +21,14 @@ from ui.base_tab import AppContext
 from ui.job_runner import JobRunner
 
 TOOLS = [VideoConvertTab, VideoSplitTab, VideoJoinTab, VideoRotateTab,
-         VideoResizeTab, VideoToImagesTab, PDFSplitTab]
+         VideoResizeTab, VideoToImagesTab, ImageSplitTab, PDFSplitTab]
 
 
 class SwissftApp(ctk.CTk, TkinterDnD.DnDWrapper):
     def __init__(self):
         super().__init__()
         self.TkdndVersion = TkinterDnD._require(self)
-        self.title("Swissft — Vídeo & PDF Toolkit")
+        self.title("Swissft — Vídeo, Imagem & PDF")
         self.geometry("1000x700")
         self.minsize(860, 600)
 
@@ -83,4 +89,7 @@ class SwissftApp(ctk.CTk, TkinterDnD.DnDWrapper):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        from cli import main
+        sys.exit(main(sys.argv[1:]))
     SwissftApp().mainloop()
