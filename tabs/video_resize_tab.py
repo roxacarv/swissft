@@ -1,372 +1,249 @@
-import os
-import subprocess
+"""Cortar (crop) vídeo arrastando um retângulo sobre um quadro de prévia."""
+from __future__ import annotations
+
+import tkinter as tk
+
 import customtkinter as ctk
-from tkinter import filedialog, messagebox, Canvas
-from tkinterdnd2 import TkinterDnD, DND_FILES
 from PIL import Image, ImageTk
-import tempfile
 
-class VideoResizeTab(ctk.CTkFrame, TkinterDnD.DnDWrapper):
-    def __init__(self, master, config_manager=None):
-        super().__init__(master)
-        TkinterDnD.DnDWrapper.__init__(self)
-        self.config_manager = config_manager
-        self.input_file = ""
-        self.last_dir = ""
-        self.video_width = 0
-        self.video_height = 0
-        self.temp_frame_path = ""
-        self.current_scale = 1.0
-        self.img_offset_x = 0
-        self.img_offset_y = 0
-        self.dragging = False
-        self.last_mouse_x = 0
-        self.last_mouse_y = 0
-        self.resize_mode = None # "n", "s", "e", "w", "ne", "nw", "se", "sw" or None
-        
-        self.target_width_var = ctk.StringVar(value="1080")
-        self.target_height_var = ctk.StringVar(value="1080")
-        self.x_offset_var = ctk.StringVar(value="0")
-        self.y_offset_var = ctk.StringVar(value="0")
+from core.ffmpeg import H264_ARGS, MediaInfo, extract_frame, mp4_audio_args, probe
+from ui import dialogs
+from ui.base_tab import BaseTab, primary_button
 
-        # Traces for automatic updates
-        self.target_width_var.trace_add("write", lambda *args: self.update_preview())
-        self.target_height_var.trace_add("write", lambda *args: self.update_preview())
-        self.x_offset_var.trace_add("write", lambda *args: self.update_preview())
-        self.y_offset_var.trace_add("write", lambda *args: self.update_preview())
+ASPECTS = {"Livre": None, "1:1": (1, 1), "9:16": (9, 16), "16:9": (16, 9), "4:5": (4, 5)}
+HANDLE_PX = 12
+MIN_SIZE = 16
+CURSORS = {
+    "n": "top_side", "s": "bottom_side", "e": "right_side", "w": "left_side",
+    "nw": "top_left_corner", "ne": "top_right_corner", "sw": "bottom_left_corner",
+    "se": "bottom_right_corner", "move": "fleur", None: "arrow",
+}
 
-        # Left side: Controls
-        self.controls_frame = ctk.CTkFrame(self, width=250)
-        self.controls_frame.pack(side="left", fill="y", padx=10, pady=10)
 
-        ctk.CTkLabel(self.controls_frame, text="Configurações de Corte", font=("Arial", 16, "bold")).pack(pady=10)
+class VideoResizeTab(BaseTab):
+    TAB_NAME = "Redimensionar (Crop)"
+    ICON = "🔲"
+    SUBTITLE = "Arraste o retângulo (ou suas bordas) para escolher a área que fica no vídeo."
 
-        ctk.CTkButton(self.controls_frame, text="Selecionar Vídeo", command=self.load_video).pack(pady=10, padx=10, fill="x")
+    def __init__(self, master, ctx):
+        super().__init__(master, ctx)
+        self.info: MediaInfo | None = None
+        self.frame: Image.Image | None = None
+        self.scale = 1.0
+        self.offset = (0, 0)
+        self.drag: dict | None = None
+        self._tk_img = None
+        self._resized_for: tuple | None = None
 
-        # Resolution inputs
-        res_frame = ctk.CTkFrame(self.controls_frame)
-        res_frame.pack(pady=5, padx=10, fill="x")
-        
-        ctk.CTkLabel(res_frame, text="Largura Final:").grid(row=0, column=0, sticky="w", padx=5)
-        ctk.CTkEntry(res_frame, textvariable=self.target_width_var, width=80).grid(row=0, column=1, pady=2)
-        
-        ctk.CTkLabel(res_frame, text="Altura Final:").grid(row=1, column=0, sticky="w", padx=5)
-        ctk.CTkEntry(res_frame, textvariable=self.target_height_var, width=80).grid(row=1, column=1, pady=2)
+        self.vars = {k: ctk.StringVar(value="0") for k in ("w", "h", "x", "y")}
+        for v in self.vars.values():
+            v.trace_add("write", lambda *_: self.redraw())
 
-        # Offset inputs
-        off_frame = ctk.CTkFrame(self.controls_frame)
-        off_frame.pack(pady=5, padx=10, fill="x")
-        
-        ctk.CTkLabel(off_frame, text="X (Horizontal):").grid(row=0, column=0, sticky="w", padx=5)
-        ctk.CTkEntry(off_frame, textvariable=self.x_offset_var, width=80).grid(row=0, column=1, pady=2)
-        
-        ctk.CTkLabel(off_frame, text="Y (Vertical):").grid(row=1, column=0, sticky="w", padx=5)
-        ctk.CTkEntry(off_frame, textvariable=self.y_offset_var, width=80).grid(row=1, column=1, pady=2)
+        self.body.grid_columnconfigure(1, weight=1)
+        self.body.grid_rowconfigure(0, weight=1)
 
-        ctk.CTkButton(self.controls_frame, text="Centralizar", command=self.center_crop).pack(pady=5, padx=10, fill="x")
-        
-        self.info_label = ctk.CTkLabel(self.controls_frame, text="Resolução: -", text_color="gray")
-        self.info_label.pack(pady=10)
+        # Controles (esquerda)
+        side = ctk.CTkFrame(self.body, width=230)
+        side.grid(row=0, column=0, sticky="ns", padx=(0, 12))
+        ctk.CTkButton(side, text="Escolher vídeo…", command=self.browse).pack(fill="x", padx=12, pady=(12, 4))
+        self.info_label = ctk.CTkLabel(side, text="Nenhum vídeo", text_color=("gray40", "gray60"))
+        self.info_label.pack(padx=12)
 
-        ctk.CTkButton(self.controls_frame, text="Cortar e Salvar", fg_color="green", hover_color="darkgreen", command=self.process_video).pack(side="bottom", pady=20, padx=10, fill="x")
+        ctk.CTkLabel(side, text="Proporção", font=ctk.CTkFont(weight="bold"), anchor="w").pack(fill="x", padx=12, pady=(12, 0))
+        self.aspect_var = ctk.StringVar(value="Livre")
+        ctk.CTkOptionMenu(side, values=list(ASPECTS), variable=self.aspect_var,
+                          command=lambda _: self.apply_aspect()).pack(fill="x", padx=12, pady=4)
 
-        # Right side: Visualization
-        self.viz_frame = ctk.CTkFrame(self)
-        self.viz_frame.pack(side="right", fill="both", expand=True, padx=10, pady=10)
+        fields = ctk.CTkFrame(side, fg_color="transparent")
+        fields.pack(fill="x", padx=12, pady=8)
+        for row, (key, label) in enumerate([("w", "Largura"), ("h", "Altura"), ("x", "X"), ("y", "Y")]):
+            ctk.CTkLabel(fields, text=label, anchor="w").grid(row=row, column=0, sticky="w", pady=2)
+            ctk.CTkEntry(fields, textvariable=self.vars[key], width=90).grid(row=row, column=1, sticky="e", pady=2)
+        fields.grid_columnconfigure(0, weight=1)
 
-        self.canvas = Canvas(self.viz_frame, bg="#2b2b2b", highlightthickness=0, cursor="fleur")
-        self.canvas.pack(fill="both", expand=True)
-        self.canvas_image = None
-        self.preview_image = None
-        self.crop_rect_id = None
+        ctk.CTkButton(side, text="Centralizar", command=self.center).pack(fill="x", padx=12, pady=4)
+        ctk.CTkButton(side, text="Vídeo inteiro", fg_color="transparent", border_width=1,
+                      text_color=("gray10", "gray90"), command=self.select_all).pack(fill="x", padx=12, pady=4)
+        primary_button(side, "Cortar e salvar", self.process).pack(side="bottom", fill="x", padx=12, pady=12)
 
-        # DnD Support
-        self.drop_target_register(DND_FILES)
-        self.dnd_bind('<<Drop>>', self.handle_drop)
-
-        # Mouse Interaction Bindings
+        # Prévia (direita)
+        self.canvas = tk.Canvas(self.body, bg="#1e1e1e", highlightthickness=0)
+        self.canvas.grid(row=0, column=1, sticky="nsew")
+        self.canvas.bind("<Configure>", lambda e: self.redraw())
         self.canvas.bind("<Button-1>", self.start_drag)
         self.canvas.bind("<B1-Motion>", self.do_drag)
         self.canvas.bind("<ButtonRelease-1>", self.stop_drag)
         self.canvas.bind("<Motion>", self.update_cursor)
+        self.redraw()
+
+    # ---- Estado ----------------------------------------------------------- #
+    def rect(self) -> tuple[int, int, int, int] | None:
+        try:
+            return tuple(int(self.vars[k].get()) for k in ("x", "y", "w", "h"))
+        except ValueError:
+            return None
+
+    def set_rect(self, x, y, w, h):
+        for k, v in zip(("x", "y", "w", "h"), (x, y, w, h)):
+            if self.vars[k].get() != str(int(v)):
+                self.vars[k].set(str(int(v)))
+
+    def load_file(self, path):
+        try:
+            info = probe(path)
+            if not info.has_video:
+                raise ValueError("o arquivo não contém vídeo")
+            frame = extract_frame(path, at=min(1.0, (info.duration or 2) / 2))
+        except Exception as exc:
+            dialogs.error("Erro", f"Não foi possível abrir o vídeo:\n{exc}")
+            return
+        # Usa as dimensões do quadro decodificado: já considera a rotação do arquivo,
+        # igual ao que o filtro crop do ffmpeg vai enxergar.
+        self.info, self.frame = info, frame
+        self._resized_for = None
+        self.info_label.configure(text=f"{frame.width}×{frame.height}")
+        self.select_all()
+        self.apply_aspect()
+
+    @property
+    def video_size(self) -> tuple[int, int]:
+        return (self.frame.width, self.frame.height) if self.frame else (0, 0)
+
+    def select_all(self):
+        if self.frame:
+            self.aspect_var.set("Livre")
+            self.set_rect(0, 0, *self.video_size)
+
+    def center(self):
+        r = self.rect()
+        if self.frame and r:
+            vw, vh = self.video_size
+            self.set_rect(max(0, (vw - r[2]) // 2), max(0, (vh - r[3]) // 2), r[2], r[3])
+
+    def apply_aspect(self):
+        ratio = ASPECTS.get(self.aspect_var.get())
+        if not self.frame or not ratio:
+            return
+        vw, vh = self.video_size
+        w = vw
+        h = int(w * ratio[1] / ratio[0])
+        if h > vh:
+            h = vh
+            w = int(h * ratio[0] / ratio[1])
+        self.set_rect((vw - w) // 2, (vh - h) // 2, w, h)
+
+    # ---- Desenho ---------------------------------------------------------- #
+    def redraw(self):
+        c = self.canvas
+        c.delete("all")
+        cw, ch = c.winfo_width(), c.winfo_height()
+        if not self.frame:
+            c.create_text(cw // 2, ch // 2, text="Arraste um vídeo para cá", fill="gray60", font=("", 13))
+            return
+        if cw <= 1 or ch <= 1:
+            return
+        vw, vh = self.video_size
+        self.scale = min(cw / vw, ch / vh) * 0.92
+        size = (max(1, int(vw * self.scale)), max(1, int(vh * self.scale)))
+        if self._resized_for != size:  # só redimensiona a imagem quando o canvas muda
+            self._tk_img = ImageTk.PhotoImage(self.frame.resize(size, Image.Resampling.LANCZOS))
+            self._resized_for = size
+        self.offset = ((cw - size[0]) // 2, (ch - size[1]) // 2)
+        c.create_image(*self.offset, anchor="nw", image=self._tk_img)
+
+        r = self.rect()
+        if not r:
+            return
+        x0, y0 = self.to_canvas(r[0], r[1])
+        x1, y1 = self.to_canvas(r[0] + r[2], r[1] + r[3])
+        ix0, iy0 = self.offset
+        ix1, iy1 = ix0 + size[0], iy0 + size[1]
+        # Escurece a área que será descartada.
+        for box in ((ix0, iy0, ix1, y0), (ix0, y1, ix1, iy1), (ix0, y0, x0, y1), (x1, y0, ix1, y1)):
+            c.create_rectangle(*box, fill="black", stipple="gray50", width=0)
+        c.create_rectangle(x0, y0, x1, y1, outline="#3b8ed0", width=2)
+        for hx, hy in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)):
+            c.create_rectangle(hx - 4, hy - 4, hx + 4, hy + 4, fill="#3b8ed0", outline="white")
+        c.create_text(x0 + 6, y0 + 6, text=f"{r[2]}×{r[3]}", fill="white", anchor="nw")
+
+    def to_canvas(self, x, y):
+        return self.offset[0] + x * self.scale, self.offset[1] + y * self.scale
+
+    # ---- Mouse ------------------------------------------------------------ #
+    def hit_test(self, mx, my):
+        r = self.rect()
+        if not self.frame or not r:
+            return None
+        x0, y0 = self.to_canvas(r[0], r[1])
+        x1, y1 = self.to_canvas(r[0] + r[2], r[1] + r[3])
+        n, s = abs(my - y0) < HANDLE_PX, abs(my - y1) < HANDLE_PX
+        w, e = abs(mx - x0) < HANDLE_PX, abs(mx - x1) < HANDLE_PX
+        inside_x, inside_y = x0 - HANDLE_PX < mx < x1 + HANDLE_PX, y0 - HANDLE_PX < my < y1 + HANDLE_PX
+        mode = ("n" if n and inside_x else "s" if s and inside_x else "") + \
+               ("w" if w and inside_y else "e" if e and inside_y else "")
+        if mode:
+            return mode
+        return "move" if x0 < mx < x1 and y0 < my < y1 else None
 
     def update_cursor(self, event):
-        if not self.input_file or self.dragging: return
-        mode = self.get_interaction_mode(event.x, event.y)
-        cursor_map = {
-            "n": "top_side", "s": "bottom_side", "e": "right_side", "w": "left_side",
-            "nw": "top_left_corner", "ne": "top_right_corner", "sw": "bottom_left_corner", "se": "bottom_right_corner",
-            "move": "fleur", None: "arrow"
-        }
-        self.canvas.configure(cursor=cursor_map.get(mode, "arrow"))
-
-    def get_interaction_mode(self, mouse_x, mouse_y):
-        try:
-            cx = (mouse_x - self.img_offset_x) / self.current_scale
-            cy = (mouse_y - self.img_offset_y) / self.current_scale
-            
-            tw = int(self.target_width_var.get())
-            th = int(self.target_height_var.get())
-            tx = int(self.x_offset_var.get())
-            ty = int(self.y_offset_var.get())
-            
-            margin = 15 / self.current_scale # Interaction handle size
-            
-            # Corner detection
-            is_n = abs(cy - ty) < margin
-            is_s = abs(cy - (ty + th)) < margin
-            is_w = abs(cx - tx) < margin
-            is_e = abs(cx - (tx + tw)) < margin
-            
-            if is_n and is_w: return "nw"
-            if is_n and is_e: return "ne"
-            if is_s and is_w: return "sw"
-            if is_s and is_e: return "se"
-            if is_n: return "n"
-            if is_s: return "s"
-            if is_w: return "w"
-            if is_e: return "e"
-            
-            # Inside detection for move
-            if tx < cx < tx + tw and ty < cy < ty + th:
-                return "move"
-                
-            return None
-        except ValueError:
-            return None
+        if not self.drag:
+            self.canvas.configure(cursor=CURSORS.get(self.hit_test(event.x, event.y), "arrow"))
 
     def start_drag(self, event):
-        if not self.input_file: return
-        mode = self.get_interaction_mode(event.x, event.y)
-        if mode:
-            self.dragging = True
-            self.resize_mode = mode if mode != "move" else None
-            self.drag_start_mouse_x = event.x
-            self.drag_start_mouse_y = event.y
-            try:
-                self.drag_start_tx = int(self.x_offset_var.get())
-                self.drag_start_ty = int(self.y_offset_var.get())
-                self.drag_start_tw = int(self.target_width_var.get())
-                self.drag_start_th = int(self.target_height_var.get())
-            except ValueError:
-                self.dragging = False
-        else:
-            self.dragging = False
+        mode = self.hit_test(event.x, event.y)
+        r = self.rect()
+        self.drag = {"mode": mode, "mx": event.x, "my": event.y, "rect": r} if mode and r else None
 
     def do_drag(self, event):
-        if not self.dragging or not self.input_file: return
-        
-        dx = (event.x - self.drag_start_mouse_x) / self.current_scale
-        dy = (event.y - self.drag_start_mouse_y) / self.current_scale
-        
-        new_tx, new_ty = self.drag_start_tx, self.drag_start_ty
-        new_tw, new_th = self.drag_start_tw, self.drag_start_th
-        
-        if self.resize_mode:
-            # Resizing logic
-            if "n" in self.resize_mode:
-                dy = min(dy, self.drag_start_th - 10) # Minimum height 10
-                new_ty = max(0, self.drag_start_ty + int(dy))
-                new_th = self.drag_start_th - (new_ty - self.drag_start_ty)
-            if "s" in self.resize_mode:
-                new_th = max(10, min(int(self.drag_start_th + dy), self.video_height - self.drag_start_ty))
-            if "w" in self.resize_mode:
-                dx = min(dx, self.drag_start_tw - 10) # Minimum width 10
-                new_tx = max(0, self.drag_start_tx + int(dx))
-                new_tw = self.drag_start_tw - (new_tx - self.drag_start_tx)
-            if "e" in self.resize_mode:
-                new_tw = max(10, min(int(self.drag_start_tw + dx), self.video_width - self.drag_start_tx))
+        if not self.drag:
+            return
+        vw, vh = self.video_size
+        x, y, w, h = self.drag["rect"]
+        dx = int((event.x - self.drag["mx"]) / self.scale)
+        dy = int((event.y - self.drag["my"]) / self.scale)
+        mode = self.drag["mode"]
+        if mode == "move":
+            x = max(0, min(x + dx, vw - w))
+            y = max(0, min(y + dy, vh - h))
         else:
-            # Moving logic
-            new_tx = max(0, min(int(self.drag_start_tx + dx), self.video_width - self.drag_start_tw))
-            new_ty = max(0, min(int(self.drag_start_ty + dy), self.video_height - self.drag_start_th))
-            
-        self.x_offset_var.set(str(new_tx))
-        self.y_offset_var.set(str(new_ty))
-        self.target_width_var.set(str(new_tw))
-        self.target_height_var.set(str(new_th))
+            right, bottom = x + w, y + h
+            if "w" in mode:
+                x = max(0, min(x + dx, right - MIN_SIZE))
+            if "e" in mode:
+                right = max(x + MIN_SIZE, min(right + dx, vw))
+            if "n" in mode:
+                y = max(0, min(y + dy, bottom - MIN_SIZE))
+            if "s" in mode:
+                bottom = max(y + MIN_SIZE, min(bottom + dy, vh))
+            w, h = right - x, bottom - y
+            self.aspect_var.set("Livre")
+        self.set_rect(x, y, w, h)
 
     def stop_drag(self, event):
-        self.dragging = False
-        self.resize_mode = None
+        self.drag = None
         self.update_cursor(event)
 
-    def handle_drop(self, event):
-        file_path = event.data
-        if file_path.startswith('{') and file_path.endswith('}'):
-            file_path = file_path[1:-1]
-        
-        self.input_file = file_path
-        self.last_dir = os.path.dirname(file_path)
-        self.get_video_info()
-        self.extract_frame()
-        self.center_crop()
-        self.update_preview()
-
-    def load_video(self):
-        initial_dir = self.config_manager.get_default_folder("Redimensionar (Crop)") if self.config_manager else ""
-        file = filedialog.askopenfilename(
-            initialdir=initial_dir,
-            filetypes=[("Vídeos", "*.mp4 *.mkv *.mov *.avi"), ("Todos os arquivos", "*.*")]
-        )
-        if not file:
+    # ---- Processamento ---------------------------------------------------- #
+    def process(self):
+        if not self.info:
+            dialogs.error("Erro", "Escolha um vídeo primeiro.")
             return
-        
-        self.input_file = file
-        self.last_dir = os.path.dirname(file)
-        self.get_video_info()
-        self.extract_frame()
-        self.center_crop()
-        self.update_preview()
-
-    def get_video_info(self):
-        try:
-            cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", self.input_file]
-            result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-            w, h = map(int, result.stdout.strip().split('x'))
-            self.video_width = w
-            self.video_height = h
-            self.info_label.configure(text=f"Resolução: {w}x{h}")
-            
-            # Initial crop area: full video resolution
-            self.target_width_var.set(str(w))
-            self.target_height_var.set(str(h))
-            self.x_offset_var.set("0")
-            self.y_offset_var.set("0")
-        except Exception as e:
-            messagebox.showerror("Erro", f"Erro ao ler info do vídeo: {e}")
-
-    def extract_frame(self):
-        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
-            self.temp_frame_path = tmp.name
-        
-        try:
-            # Extract frame at 1 second mark
-            cmd = ["ffmpeg", "-y", "-ss", "00:00:01", "-i", self.input_file, "-frames:v", "1", "-q:v", "2", self.temp_frame_path]
-            # Try 0 seconds if 1 second fails (short videos)
-            subprocess.run(cmd, capture_output=True, check=False)
-            if not os.path.exists(self.temp_frame_path) or os.path.getsize(self.temp_frame_path) == 0:
-                 cmd = ["ffmpeg", "-y", "-i", self.input_file, "-frames:v", "1", "-q:v", "2", self.temp_frame_path]
-                 subprocess.run(cmd, capture_output=True, check=True)
-        except Exception as e:
-            messagebox.showerror("Erro", f"Erro ao extrair frame: {e}")
-
-    def update_preview(self):
-        if not self.temp_frame_path or not os.path.exists(self.temp_frame_path):
+        r = self.rect()
+        if not r or r[2] <= 0 or r[3] <= 0:
+            dialogs.error("Erro", "Valores de corte inválidos.")
             return
-
-        try:
-            img = Image.open(self.temp_frame_path)
-            
-            # Canvas size
-            canvas_w = self.canvas.winfo_width()
-            canvas_h = self.canvas.winfo_height()
-            
-            if canvas_w <= 1 or canvas_h <= 1: # Avoid zero division
-                self.after(200, self.update_preview)
-                return
-
-            # Main image scaling to fit canvas
-            img_w, img_h = img.size
-            self.current_scale = min(canvas_w / img_w, canvas_h / img_h) * 0.9
-            new_w, new_h = int(img_w * self.current_scale), int(img_h * self.current_scale)
-            
-            img_resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-            self.preview_image = ImageTk.PhotoImage(img_resized)
-            
-            self.canvas.delete("all")
-            self.img_offset_x = (canvas_w - new_w) // 2
-            self.img_offset_y = (canvas_h - new_h) // 2
-            self.canvas.create_image(self.img_offset_x, self.img_offset_y, anchor="nw", image=self.preview_image)
-            
-            # Draw Crop Rectangle
-            try:
-                tw_str = self.target_width_var.get()
-                th_str = self.target_height_var.get()
-                tx_str = self.x_offset_var.get()
-                ty_str = self.y_offset_var.get()
-                
-                if not all([tw_str, th_str, tx_str, ty_str]): return
-
-                tw = int(tw_str)
-                th = int(th_str)
-                tx = int(tx_str)
-                ty = int(ty_str)
-                
-                # Scale crop values to canvas coordinates
-                cw = tw * self.current_scale
-                ch = th * self.current_scale
-                cx = self.img_offset_x + tx * self.current_scale
-                cy = self.img_offset_y + ty * self.current_scale
-                
-                self.canvas.create_rectangle(cx, cy, cx + cw, cy + ch, outline="red", width=2, dash=(4, 4))
-                self.canvas.create_text(cx + 5, cy + 5, text="Área de Corte", fill="red", anchor="nw")
-            except ValueError:
-                pass # Ignore invalid numeric inputs during typing
-                
-        except Exception as e:
-            # Silent fail for transient typing errors
-            pass
-
-    def center_crop(self):
-        if self.video_width == 0: return
-        try:
-            tw = int(self.target_width_var.get())
-            th = int(self.target_height_var.get())
-            
-            x = (self.video_width - tw) // 2
-            y = (self.video_height - th) // 2
-            
-            self.x_offset_var.set(str(max(0, x)))
-            self.y_offset_var.set(str(max(0, y)))
-            # update_preview will be called via trace
-        except ValueError:
-            pass
-
-    def process_video(self):
-        if not self.input_file:
-            messagebox.showerror("Erro", "Selecione um vídeo primeiro.")
+        x, y, w, h = r
+        vw, vh = self.video_size
+        if x < 0 or y < 0 or x + w > vw or y + h > vh:
+            dialogs.error("Erro", f"A área de corte sai do vídeo ({vw}×{vh}).")
             return
-
-        try:
-            tw = int(self.target_width_var.get())
-            th = int(self.target_height_var.get())
-            tx = int(self.x_offset_var.get())
-            ty = int(self.y_offset_var.get())
-        except ValueError:
-            messagebox.showerror("Erro", "Valores de resolução ou offset inválidos.")
+        w -= w % 2  # H.264/yuv420p exige dimensões pares
+        h -= h % 2
+        out = self.ask_save_file(".mp4", [("MP4", "*.mp4")], source=self.info.path, suffix="_cortado")
+        if not out:
             return
-
-        if tw + tx > self.video_width or th + ty > self.video_height:
-             if not messagebox.askyesno("Aviso", "A área de corte excede as dimensões do vídeo. Deseja continuar?"):
-                 return
-
-        initial_dir = self.last_dir or (self.config_manager.get_default_folder("Redimensionar (Crop)") if self.config_manager else "")
-        output_file = filedialog.asksaveasfilename(
-            initialdir=initial_dir,
-            defaultextension=".mp4", 
-            filetypes=[("MP4 files", "*.mp4")]
-        )
-        if not output_file:
-            return
-
-        if os.path.exists(output_file):
-            if not messagebox.askyesno("Arquivo existe", f"{output_file} já existe. Deseja sobrescrever?"):
-                return
-
-        # FFmpeg crop=w:h:x:y
-        crop_filter = f"crop={tw}:{th}:{tx}:{ty}"
-        cmd = ["ffmpeg", "-y", "-i", self.input_file, "-vf", crop_filter, "-c:v", "libx264", "-crf", "18", "-c:a", "copy", output_file]
-
-        try:
-            subprocess.run(cmd, check=True)
-            messagebox.showinfo("Sucesso", f"Vídeo cortado com sucesso!\nSalvo em: {output_file}")
-        except subprocess.CalledProcessError:
-            messagebox.showerror("Erro", "Falha ao processar o vídeo.")
-
-    def __del__(self):
-        if self.temp_frame_path and os.path.exists(self.temp_frame_path):
-            try:
-                os.remove(self.temp_frame_path)
-            except:
-                pass
+        args = ["-i", self.info.path, "-map", "0:v:0", "-map", "0:a?", "-vf", f"crop={w}:{h}:{x}:{y}",
+                *H264_ARGS, *mp4_audio_args(self.info), "-movflags", "+faststart", out]
+        duration = self.info.duration
+        self.runner.run("Cortando vídeo", lambda job: job.ffmpeg(args, duration),
+                        on_success=lambda _: dialogs.info("Pronto!", f"Vídeo salvo em:\n{out}"))

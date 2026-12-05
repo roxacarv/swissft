@@ -1,44 +1,46 @@
+import copy
 import json
 import os
 
+
 class ConfigManager:
-    CONFIG_FILE = os.path.expanduser("~/.ronop_config.json")
-    
-    DEFAULT_CONFIG = {
-        "theme": "dark",
-        "default_folders": {
-            "Dividir Vídeo": "",
-            "Juntar Vídeos": "",
-            "Converter Formatos": "",
-            "Vídeo -> Imagens": "",
-            "Redimensionar (Crop)": "",
-            "Dividir PDF": "",
-            "Rotacionar Vídeo": ""
-        }
-    }
+    """Preferências do usuário em ~/.swissft_config.json.
+
+    As chaves de "default_folders" são os TAB_NAME das abas (ex.: "Dividir Vídeo").
+    """
+
+    CONFIG_FILE = os.path.expanduser("~/.swissft_config.json")
+    LEGACY_CONFIG_FILE = os.path.expanduser("~/.ronop_config.json")  # nome antigo do app
+    DEFAULT_CONFIG = {"theme": "dark", "default_folders": {}}
 
     def __init__(self):
         self.config = self.load_config()
 
     def load_config(self):
-        if os.path.exists(self.CONFIG_FILE):
-            try:
-                with open(self.CONFIG_FILE, 'r') as f:
-                    config = json.load(f)
-                    # Merge with default to handle missing keys in old versions
-                    merged = self.DEFAULT_CONFIG.copy()
-                    merged.update(config)
-                    return merged
-            except Exception:
-                return self.DEFAULT_CONFIG.copy()
-        return self.DEFAULT_CONFIG.copy()
+        config = copy.deepcopy(self.DEFAULT_CONFIG)
+        path = self.CONFIG_FILE
+        if not os.path.exists(path) and os.path.exists(self.LEGACY_CONFIG_FILE):
+            path = self.LEGACY_CONFIG_FILE  # migra: o próximo save grava no arquivo novo
+        try:
+            with open(path, encoding="utf-8") as f:
+                stored = json.load(f)
+        except (OSError, ValueError):
+            return config
+        if isinstance(stored, dict):
+            config["theme"] = stored.get("theme", config["theme"])
+            folders = stored.get("default_folders")
+            if isinstance(folders, dict):
+                config["default_folders"].update(folders)
+        return config
 
     def save_config(self):
+        tmp = self.CONFIG_FILE + ".tmp"
         try:
-            with open(self.CONFIG_FILE, 'w') as f:
-                json.dump(self.config, f, indent=4)
-        except Exception as e:
-            print(f"Error saving config: {e}")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.config, f, indent=4, ensure_ascii=False)
+            os.replace(tmp, self.CONFIG_FILE)  # escrita atômica
+        except OSError as e:
+            print(f"Erro ao salvar configuração: {e}")
 
     def get_theme(self):
         return self.config.get("theme", "dark")
@@ -48,10 +50,9 @@ class ConfigManager:
         self.save_config()
 
     def get_default_folder(self, tab_name):
-        return self.config.get("default_folders", {}).get(tab_name, "")
+        return self.config["default_folders"].get(tab_name, "")
 
-    def set_default_folder(self, tab_name, folder_path):
-        if "default_folders" not in self.config:
-            self.config["default_folders"] = {}
+    def set_default_folder(self, tab_name, folder_path, save=True):
         self.config["default_folders"][tab_name] = folder_path
-        self.save_config()
+        if save:
+            self.save_config()

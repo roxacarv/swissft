@@ -1,344 +1,314 @@
+"""Abas Dividir, Juntar e Converter vídeo."""
+from __future__ import annotations
+
 import os
-import subprocess
+import tempfile
+
 import customtkinter as ctk
-from tkinter import filedialog, messagebox
-from tkinterdnd2 import TkinterDnD, DND_FILES
 
-class VideoSplitTab(ctk.CTkFrame, TkinterDnD.DnDWrapper):
-    def __init__(self, master, config_manager=None):
-        super().__init__(master)
-        TkinterDnD.DnDWrapper.__init__(self)
-        self.config_manager = config_manager
-        self.split_file_var = ctk.StringVar()
-        self.start_time_var = ctk.StringVar()
-        self.end_time_var = ctk.StringVar()
-        self.last_dir = ""
+from core.ffmpeg import EVEN_DIMENSIONS, H264_ARGS, MediaInfo, probe
+from core.timeutil import format_time, parse_time
+from ui import dialogs
+from ui.base_tab import BaseTab, FileField, primary_button, section
 
-        ctk.CTkLabel(self, text="Arquivo de entrada:").pack(pady=(20, 5))
-        ctk.CTkEntry(self, textvariable=self.split_file_var, width=400).pack()
-        ctk.CTkButton(self, text="Carregar vídeo", command=self.load_video_for_split).pack(pady=10)
 
-        frame = ctk.CTkFrame(self)
-        frame.pack(pady=10)
-        ctk.CTkLabel(frame, text="Início (hh:mm:ss):").grid(row=0, column=0, padx=5, pady=5)
-        ctk.CTkEntry(frame, textvariable=self.start_time_var, width=120).grid(row=0, column=1, padx=5)
-        ctk.CTkLabel(frame, text="Fim (hh:mm:ss):").grid(row=1, column=2, padx=5)
-        ctk.CTkEntry(frame, textvariable=self.end_time_var, width=120).grid(row=0, column=3, padx=5)
+class TrimmableTab(BaseTab):
+    """Base para abas que carregam um arquivo e oferecem campos Início/Fim."""
 
-        ctk.CTkButton(self, text="Dividir vídeo", command=self.split_video).pack(pady=15)
+    def __init__(self, master, ctx):
+        super().__init__(master, ctx)
+        self.file_var = ctk.StringVar()
+        self.start_var = ctk.StringVar(value="00:00:00.000")
+        self.end_var = ctk.StringVar()
+        self.info: MediaInfo | None = None
 
-        # DnD Support
-        self.drop_target_register(DND_FILES)
-        self.dnd_bind('<<Drop>>', self.handle_drop)
+        FileField(self.body, self.file_var, self.browse).pack(fill="x")
+        self.info_label = ctk.CTkLabel(self.body, text="", anchor="w", text_color=("gray40", "gray60"))
+        self.info_label.pack(fill="x", pady=(4, 0))
 
-    def handle_drop(self, event):
-        file_path = event.data
-        if file_path.startswith('{') and file_path.endswith('}'):
-            file_path = file_path[1:-1]
-        self.load_video_metadata(file_path)
+        card = section(self.body, "Trecho (hh:mm:ss.mmm)")
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 12))
+        ctk.CTkLabel(row, text="Início").pack(side="left")
+        ctk.CTkEntry(row, textvariable=self.start_var, width=130).pack(side="left", padx=(6, 20))
+        ctk.CTkLabel(row, text="Fim").pack(side="left")
+        ctk.CTkEntry(row, textvariable=self.end_var, width=130).pack(side="left", padx=6)
+        ctk.CTkButton(row, text="Vídeo inteiro", width=110, fg_color="transparent", border_width=1,
+                      text_color=("gray10", "gray90"), command=self.reset_range).pack(side="right")
 
-    def load_video_for_split(self):
-        initial_dir = self.config_manager.get_default_folder("Dividir Vídeo") if self.config_manager else ""
-        file = filedialog.askopenfilename(
-            initialdir=initial_dir,
-            filetypes=[("Vídeos MP4", "*.mp4"), ("Todos os arquivos", "*.*")]
-        )
-        if file:
-            self.load_video_metadata(file)
-
-    def load_video_metadata(self, file):
-        self.split_file_var.set(file)
-        self.last_dir = os.path.dirname(file)
+    def load_file(self, path):
         try:
-            result = subprocess.run(
-                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", file],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-            )
-            duration = float(result.stdout.strip())
-            hours = int(duration // 3600)
-            minutes = int((duration % 3600) // 60)
-            seconds = duration % 60
-            formatted_duration = f"{hours:02d}:{minutes:02d}:{seconds:06.3f}"
-
-            self.start_time_var.set("00:00:00.000")
-            self.end_time_var.set(formatted_duration)
-            messagebox.showinfo("Vídeo carregado", f"Duração: {formatted_duration}")
-        except Exception as e:
-            messagebox.showerror("Erro", f"Não foi possível ler o vídeo:\n{e}")
-
-    def split_video(self):
-        input_file = self.split_file_var.get()
-        start = self.start_time_var.get()
-        end = self.end_time_var.get()
-        if not input_file or not start or not end:
-            messagebox.showerror("Erro", "Preencha todos os campos.")
+            info = probe(path)
+        except Exception as exc:
+            dialogs.error("Erro", f"Não foi possível ler o arquivo:\n{exc}")
             return
+        self.info = info
+        self.file_var.set(path)
+        details = []
+        if info.duration:
+            details.append(f"Duração: {format_time(info.duration)}")
+        if info.has_video:
+            details.append(f"{info.width}×{info.height} ({info.video_codec})")
+        if info.has_audio:
+            details.append(f"áudio {info.audio_codec}")
+        self.info_label.configure(text="   •   ".join(details) or "Duração desconhecida")
+        self.reset_range()
 
-        initial_dir = self.last_dir or (self.config_manager.get_default_folder("Dividir Vídeo") if self.config_manager else "")
-        output_file = filedialog.asksaveasfilename(
-            initialdir=initial_dir,
-            defaultextension=".mp4", 
-            filetypes=[("MP4 files", "*.mp4")]
-        )
-        if not output_file:
+    def reset_range(self):
+        self.start_var.set("00:00:00.000")
+        self.end_var.set(format_time(self.info.duration) if self.info and self.info.duration else "")
+
+    def read_range(self) -> tuple[float, float | None] | None:
+        """Retorna (início, duração) em segundos, ou None se inválido (já avisa o usuário)."""
+        try:
+            start = parse_time(self.start_var.get() or "0")
+            end = parse_time(self.end_var.get()) if self.end_var.get().strip() else None
+        except ValueError:
+            dialogs.error("Erro", "Tempo inválido. Use o formato hh:mm:ss ou hh:mm:ss.mmm.")
+            return None
+        total = self.info.duration if self.info else None
+        if end is None:
+            end = total
+        if end is not None and end <= start:
+            dialogs.error("Erro", "O fim precisa ser depois do início.")
+            return None
+        return start, (end - start) if end is not None else None
+
+    @staticmethod
+    def range_args(start: float) -> list[str]:
+        """`-ss` vai antes do `-i` (busca rápida); a duração vai depois, via `duration_args`."""
+        return ["-ss", f"{start:.3f}"] if start > 0 else []
+
+    @staticmethod
+    def duration_args(duration: float | None) -> list[str]:
+        return ["-t", f"{duration:.3f}"] if duration else []
+
+
+# --------------------------------------------------------------------------- #
+class VideoSplitTab(TrimmableTab):
+    TAB_NAME = "Dividir Vídeo"
+    ICON = "✂️"
+    SUBTITLE = "Recorte um trecho do vídeo."
+
+    MODE_PRECISE = "Preciso (recodifica)"
+    MODE_FAST = "Rápido (sem recodificar)"
+
+    def __init__(self, master, ctx):
+        super().__init__(master, ctx)
+        card = section(self.body, "Modo")
+        self.mode_var = ctk.StringVar(value=self.MODE_PRECISE)
+        ctk.CTkSegmentedButton(card, values=[self.MODE_PRECISE, self.MODE_FAST],
+                               variable=self.mode_var).pack(anchor="w", padx=14)
+        ctk.CTkLabel(card, text="O modo rápido é instantâneo e sem perda, mas o corte cai no keyframe mais próximo "
+                                "(pode começar alguns décimos antes).",
+                     wraplength=520, justify="left", anchor="w", text_color=("gray40", "gray60"),
+                     font=ctk.CTkFont(size=12)).pack(fill="x", padx=14, pady=(4, 12))
+
+        primary_button(self.body, "Dividir vídeo", self.split).pack(fill="x", pady=(12, 0))
+
+    def split(self):
+        if not self.info:
+            dialogs.error("Erro", "Escolha um vídeo primeiro.")
             return
+        rng = self.read_range()
+        if not rng:
+            return
+        start, duration = rng
+        src = self.info.path
+        fast = self.mode_var.get() == self.MODE_FAST
 
-        if os.path.exists(output_file):
-            if not messagebox.askyesno("Arquivo existe", f"{output_file} já existe. Deseja sobrescrever?"):
+        if fast:
+            ext = os.path.splitext(src)[1].lower() or ".mp4"
+            out = self.ask_save_file(ext, [(ext[1:].upper(), f"*{ext}")], source=src, suffix="_trecho")
+            if not out:
                 return
-
-        cmd = ["ffmpeg", "-y", "-i", input_file, "-ss", start, "-to", end, "-c:v", "libx264", "-c:a", "aac", "-strict", "experimental", output_file]
-        try:
-            subprocess.run(cmd, check=True)
-            messagebox.showinfo("Sucesso", f"Vídeo salvo em:\n{output_file}")
-        except subprocess.CalledProcessError:
-            messagebox.showerror("Erro", "Falha ao dividir o vídeo.")
-
-
-class VideoJoinTab(ctk.CTkFrame, TkinterDnD.DnDWrapper):
-    def __init__(self, master, config_manager=None):
-        super().__init__(master)
-        TkinterDnD.DnDWrapper.__init__(self)
-        self.config_manager = config_manager
-        self.join_files = []
-        self.last_dir = ""
-
-        ctk.CTkLabel(self, text="Selecione os vídeos para juntar:").pack(pady=10)
-        ctk.CTkButton(self, text="Adicionar vídeos", command=self.add_join_files).pack(pady=5)
-
-        self.join_listbox = ctk.CTkTextbox(self, height=200, width=500)
-        self.join_listbox.pack(pady=10)
-
-        ctk.CTkButton(self, text="Juntar vídeos", command=self.join_videos).pack(pady=10)
-
-        # DnD Support
-        self.drop_target_register(DND_FILES)
-        self.dnd_bind('<<Drop>>', self.handle_drop)
-
-    def handle_drop(self, event):
-        data = event.data
-        # Parse multiple files (handling braces for paths with spaces)
-        import re
-        files = re.findall(r'\{(.*?)\}|(\S+)', data)
-        parsed_files = [f[0] if f[0] else f[1] for f in files]
-        
-        if parsed_files:
-            self.join_files.extend(parsed_files)
-            self.join_listbox.delete("1.0", "end")
-            for f in self.join_files:
-                self.join_listbox.insert("end", f + "\n")
-
-    def add_join_files(self):
-        initial_dir = self.config_manager.get_default_folder("Juntar Vídeos") if self.config_manager else ""
-        files = filedialog.askopenfilenames(
-            initialdir=initial_dir,
-            filetypes=[("Vídeos MP4", "*.mp4")]
-        )
-        if files:
-            self.join_files.extend(files)
-            self.last_dir = os.path.dirname(files[0])
-            self.join_listbox.delete("1.0", "end")
-            for f in self.join_files:
-                self.join_listbox.insert("end", f + "\n")
-
-    def join_videos(self):
-        if len(self.join_files) < 2:
-            messagebox.showerror("Erro", "Adicione pelo menos dois vídeos para juntar.")
-            return
-
-        initial_dir = self.last_dir or (self.config_manager.get_default_folder("Juntar Vídeos") if self.config_manager else "")
-        output_file = filedialog.asksaveasfilename(
-            initialdir=initial_dir,
-            defaultextension=".mp4", 
-            filetypes=[("MP4 files", "*.mp4")]
-        )
-        if not output_file:
-            return
-
-        if os.path.exists(output_file):
-            if not messagebox.askyesno("Arquivo existe", f"{output_file} já existe. Deseja sobrescrever?"):
-                return
-
-        list_file = "files_to_join.txt"
-        with open(list_file, "w") as f:
-            for video in self.join_files:
-                f.write(f"file '{os.path.abspath(video)}'\n")
-
-        cmd = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_file, "-c", "copy", output_file]
-        try:
-            subprocess.run(cmd, check=True)
-            os.remove(list_file)
-            messagebox.showinfo("Sucesso", f"Vídeos juntados em:\n{output_file}")
-        except subprocess.CalledProcessError:
-            messagebox.showerror("Erro", "Falha ao juntar os vídeos.")
-
-
-class VideoConvertTab(ctk.CTkFrame, TkinterDnD.DnDWrapper):
-    def __init__(self, master, config_manager=None):
-        super().__init__(master)
-        TkinterDnD.DnDWrapper.__init__(self)
-        self.config_manager = config_manager
-        self.convert_file_var = ctk.StringVar()
-        self.convert_start_var = ctk.StringVar(value="00:00:00.000")
-        self.convert_end_var = ctk.StringVar()
-        self.format_var = ctk.StringVar(value="GIF")
-        self.compression_var = ctk.StringVar(value="Maior tamanho, qualidade original (Sem compressão)")
-        self.last_dir = ""
-
-        ctk.CTkLabel(self, text="Arquivo de entrada:").pack(pady=(20, 5))
-        ctk.CTkEntry(self, textvariable=self.convert_file_var, width=400).pack()
-        ctk.CTkButton(self, text="Carregar vídeo", command=self.load_video_for_convert).pack(pady=10)
-
-        frame_time = ctk.CTkFrame(self)
-        frame_time.pack(pady=10)
-        ctk.CTkLabel(frame_time, text="Início (hh:mm:ss):").grid(row=0, column=0, padx=5, pady=5)
-        ctk.CTkEntry(frame_time, textvariable=self.convert_start_var, width=120).grid(row=0, column=1)
-        ctk.CTkLabel(frame_time, text="Fim (hh:mm:ss):").grid(row=0, column=2, padx=5)
-        ctk.CTkEntry(frame_time, textvariable=self.convert_end_var, width=120).grid(row=0, column=3)
-
-        ctk.CTkLabel(self, text="Formato de saída:").pack(pady=(10, 5))
-        ctk.CTkOptionMenu(self, variable=self.format_var, values=["GIF", "WebM", "MP3", "MP4", "AVI", "OGG"]).pack(pady=5)
-
-        ctk.CTkLabel(self, text="Compressão de Vídeo/Áudio:").pack(pady=(10, 5))
-        ctk.CTkComboBox(self, variable=self.compression_var, width=450, values=["Maior tamanho, qualidade original (Sem compressão)", "Tamanho médio, qualidade média (50%)", "Menor tamanho, baixa qualidade (90%)"]).pack(pady=5)
-
-        ctk.CTkButton(self, text="Converter", command=self.convert_video).pack(pady=15)
-
-        # DnD Support
-        self.drop_target_register(DND_FILES)
-        self.dnd_bind('<<Drop>>', self.handle_drop)
-
-    def handle_drop(self, event):
-        file_path = event.data
-        if file_path.startswith('{') and file_path.endswith('}'):
-            file_path = file_path[1:-1]
-        self.load_video_metadata(file_path)
-
-    def load_video_for_convert(self):
-        initial_dir = self.config_manager.get_default_folder("Converter Formatos") if self.config_manager else ""
-        file = filedialog.askopenfilename(
-            initialdir=initial_dir,
-            filetypes=[("Arquivos de Mídia", "*.mp4 *.gif"), ("Vídeos MP4", "*.mp4"), ("Arquivos GIF", "*.gif"), ("Todos os arquivos", "*.*")]
-        )
-        if file:
-            self.load_video_metadata(file)
-
-    def load_video_metadata(self, file):
-        self.convert_file_var.set(file)
-        self.last_dir = os.path.dirname(file)
-        try:
-            result = subprocess.run(
-                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", file],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-            )
-            out_strip = result.stdout.strip()
-            if not out_strip or out_strip == 'N/A':
-                result = subprocess.run(
-                    ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "default=noprint_wrappers=1:nokey=1", file],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-                )
-                out_strip = result.stdout.strip().split('\n')[0] if result.stdout.strip() else ""
-
-            if not out_strip or out_strip == 'N/A':
-                formatted_duration = ""
-            else:
-                duration = float(out_strip)
-                hours = int(duration // 3600)
-                minutes = int((duration % 3600) // 60)
-                seconds = duration % 60
-                formatted_duration = f"{hours:02d}:{minutes:02d}:{seconds:06.3f}"
-
-            self.convert_start_var.set("00:00:00.000")
-            if formatted_duration:
-                self.convert_end_var.set(formatted_duration)
-                messagebox.showinfo("Arquivo carregado", f"Duração: {formatted_duration}")
-            else:
-                self.convert_end_var.set("")
-                messagebox.showinfo("Arquivo carregado", "Duração desconhecida. Você pode converter o arquivo inteiro.")
-        except Exception as e:
-            messagebox.showerror("Erro", f"Não foi possível ler o arquivo:\n{e}")
-
-    def convert_video(self):
-        input_file = self.convert_file_var.get()
-        start = self.convert_start_var.get()
-        end = self.convert_end_var.get()
-        output_format = self.format_var.get()
-
-        if not input_file:
-            messagebox.showerror("Erro", "Selecione o arquivo de entrada.")
-            return
-
-        if output_format == "GIF":
-            ext, file_type = ".gif", ("GIF", "*.gif")
-        elif output_format == "WebM":
-            ext, file_type = ".webm", ("WebM", "*.webm")
-        elif output_format == "MP3":
-            ext, file_type = ".mp3", ("MP3", "*.mp3")
-        elif output_format == "MP4":
-            ext, file_type = ".mp4", ("MP4", "*.mp4")
-        elif output_format == "AVI":
-            ext, file_type = ".avi", ("AVI", "*.avi")
-        elif output_format == "OGG":
-            ext, file_type = ".ogg", ("OGG", "*.ogg")
+            args = [*self.range_args(start), "-i", src, *self.duration_args(duration),
+                    "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", out]
         else:
-            return
-
-        initial_dir = self.last_dir or (self.config_manager.get_default_folder("Converter Formatos") if self.config_manager else "")
-        output_file = filedialog.asksaveasfilename(
-            initialdir=initial_dir,
-            defaultextension=ext, 
-            filetypes=[file_type]
-        )
-        if not output_file:
-            return
-
-        if os.path.exists(output_file):
-            if not messagebox.askyesno("Arquivo existe", f"{output_file} já existe. Deseja sobrescrever?"):
+            out = self.ask_save_file(".mp4", [("MP4", "*.mp4")], source=src, suffix="_trecho")
+            if not out:
                 return
+            args = [*self.range_args(start), "-i", src, *self.duration_args(duration),
+                    "-map", "0:v:0?", "-map", "0:a?", "-vf", EVEN_DIMENSIONS, *H264_ARGS,
+                    "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out]
 
-        cmd = ["ffmpeg", "-y", "-i", input_file]
-        if start and start not in ["00:00:00", "00:00:00.000"]:
-            cmd.extend(["-ss", start])
-        if end:
-            cmd.extend(["-to", end])
-        
-        compression_str = self.compression_var.get()
-        import re
-        percent_match = re.search(r'(\d+)%', compression_str)
-        percent = 0
-        if "50%" in compression_str:
-            percent = 50
-        elif "90%" in compression_str:
-            percent = 90
-        elif percent_match:
-            percent = int(percent_match.group(1))
+        self.runner.run("Dividindo vídeo", lambda job: job.ffmpeg(args, duration),
+                        on_success=lambda _: dialogs.info("Pronto!", f"Vídeo salvo em:\n{out}"))
 
-        if output_format == "GIF":
-            cmd.extend(["-vf", "fps=10,scale=480:-1:flags=lanczos", "-loop", "0"])
-        elif output_format == "WebM":
-            cmd.extend(["-c:v", "libvpx-vp9", "-b:v", "0", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
-            crf_val = 30 + (percent / 100.0) * (50 - 30)
-            cmd.extend(["-crf", str(int(crf_val)), "-c:a", "libvorbis"])
-        elif output_format == "MP3":
-            cmd.extend(["-vn", "-acodec", "libmp3lame"])
-            qa_val = 2 + (percent / 100.0) * (8 - 2)
-            cmd.extend(["-q:a", str(int(qa_val))])
-        elif output_format == "MP4":
-            cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
-            crf_val = 18 + (percent / 100.0) * (40 - 18)
-            cmd.extend(["-crf", str(int(crf_val)), "-c:a", "aac", "-b:a", "128k"])
-        elif output_format == "AVI":
-            cmd.extend(["-c:v", "mpeg4", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
-            qv_val = 2 + (percent / 100.0) * (25 - 2)
-            cmd.extend(["-q:v", str(int(qv_val)), "-c:a", "libmp3lame"])
-        elif output_format == "OGG":
-            cmd.extend(["-c:v", "libtheora", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
-            qv_val = 8 - (percent / 100.0) * (8 - 1)
-            cmd.extend(["-q:v", str(int(qv_val)), "-c:a", "libvorbis"])
-        cmd.append(output_file)
 
-        try:
-            subprocess.run(cmd, check=True)
-            messagebox.showinfo("Sucesso", f"Conversão para {output_format} concluída:\n{output_file}")
-        except subprocess.CalledProcessError:
-            messagebox.showerror("Erro", f"Falha ao converter para {output_format}.")
+# --------------------------------------------------------------------------- #
+class VideoJoinTab(BaseTab):
+    TAB_NAME = "Juntar Vídeos"
+    ICON = "🔗"
+    SUBTITLE = ("Junta vídeos na ordem da lista, sem recodificar. "
+                "Os vídeos precisam ter o mesmo codec, resolução e formato.")
+
+    def __init__(self, master, ctx):
+        super().__init__(master, ctx)
+        self.files: list[str] = []
+
+        bar = ctk.CTkFrame(self.body, fg_color="transparent")
+        bar.pack(fill="x")
+        ctk.CTkButton(bar, text="Adicionar vídeos…", command=self.add_files).pack(side="left")
+        ctk.CTkButton(bar, text="Limpar lista", fg_color="transparent", border_width=1,
+                      text_color=("gray10", "gray90"), command=self.clear).pack(side="left", padx=8)
+
+        self.list_frame = ctk.CTkScrollableFrame(self.body, label_text="Arraste vídeos para cá")
+        self.list_frame.pack(fill="both", expand=True, pady=12)
+
+        primary_button(self.body, "Juntar vídeos", self.join).pack(fill="x")
+        self.render()
+
+    def on_files_dropped(self, paths):
+        self.files.extend(paths)
+        self.render()
+
+    def add_files(self):
+        self.files.extend(self.ask_open_files())
+        self.render()
+
+    def clear(self):
+        self.files.clear()
+        self.render()
+
+    def move(self, index, delta):
+        j = index + delta
+        if 0 <= j < len(self.files):
+            self.files[index], self.files[j] = self.files[j], self.files[index]
+            self.render()
+
+    def remove(self, index):
+        self.files.pop(index)
+        self.render()
+
+    def render(self):
+        for w in self.list_frame.winfo_children():
+            w.destroy()
+        if not self.files:
+            ctk.CTkLabel(self.list_frame, text="Nenhum vídeo adicionado.",
+                         text_color=("gray40", "gray60")).pack(pady=20)
+            return
+        for i, path in enumerate(self.files):
+            row = ctk.CTkFrame(self.list_frame)
+            row.pack(fill="x", pady=3)
+            ctk.CTkLabel(row, text=f"{i + 1}.", width=30).pack(side="left", padx=(8, 0))
+            ctk.CTkLabel(row, text=os.path.basename(path), anchor="w").pack(side="left", fill="x", expand=True, padx=8)
+            ctk.CTkButton(row, text="✕", width=32, fg_color="#c0392b", hover_color="#962d22",
+                          command=lambda i=i: self.remove(i)).pack(side="right", padx=(2, 8), pady=4)
+            ctk.CTkButton(row, text="↓", width=32, command=lambda i=i: self.move(i, 1)).pack(side="right", padx=2)
+            ctk.CTkButton(row, text="↑", width=32, command=lambda i=i: self.move(i, -1)).pack(side="right", padx=2)
+
+    def join(self):
+        if len(self.files) < 2:
+            dialogs.error("Erro", "Adicione pelo menos dois vídeos.")
+            return
+        ext = os.path.splitext(self.files[0])[1].lower() or ".mp4"
+        out = self.ask_save_file(ext, [(ext[1:].upper(), f"*{ext}")], source=self.files[0], suffix="_juntado")
+        if not out:
+            return
+        if os.path.exists(out) and any(os.path.samefile(f, out) for f in self.files if os.path.exists(f)):
+            dialogs.error("Erro", "O arquivo de saída não pode ser um dos vídeos de entrada.")
+            return
+        files = list(self.files)
+
+        def work(job):
+            total = 0.0
+            for f in files:
+                total += probe(f).duration or 0
+            fd, list_path = tempfile.mkstemp(suffix=".txt", prefix="swissft_concat_")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    for f in files:
+                        escaped = os.path.abspath(f).replace("'", r"'\''")
+                        fh.write(f"file '{escaped}'\n")
+                job.ffmpeg(["-f", "concat", "-safe", "0", "-i", list_path, "-c", "copy", out], total or None)
+            finally:
+                os.remove(list_path)
+
+        self.runner.run("Juntando vídeos", work,
+                        on_success=lambda _: dialogs.info("Pronto!", f"Vídeos juntados em:\n{out}"))
+
+
+# --------------------------------------------------------------------------- #
+FORMATS = {
+    "MP4": (".mp4", "MP4"),
+    "WebM": (".webm", "WebM"),
+    "GIF": (".gif", "GIF"),
+    "MP3": (".mp3", "MP3"),
+    "AVI": (".avi", "AVI"),
+    "OGG": (".ogg", "OGG"),
+}
+QUALITY = {  # rótulo -> fator de compressão 0..1
+    "Alta (arquivo maior)": 0.0,
+    "Média": 0.5,
+    "Baixa (arquivo menor)": 0.9,
+}
+
+
+def _lerp(a: float, b: float, t: float) -> int:
+    return int(round(a + (b - a) * t))
+
+
+class VideoConvertTab(TrimmableTab):
+    TAB_NAME = "Converter Formatos"
+    ICON = "🎞️"
+    SUBTITLE = "Converta vídeos e GIFs entre formatos, ou extraia o áudio."
+
+    def __init__(self, master, ctx):
+        super().__init__(master, ctx)
+        card = section(self.body, "Saída")
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 12))
+        ctk.CTkLabel(row, text="Formato").pack(side="left")
+        self.format_var = ctk.StringVar(value="MP4")
+        ctk.CTkSegmentedButton(row, values=list(FORMATS), variable=self.format_var).pack(side="left", padx=(6, 20))
+        ctk.CTkLabel(row, text="Qualidade").pack(side="left")
+        self.quality_var = ctk.StringVar(value=next(iter(QUALITY)))
+        ctk.CTkOptionMenu(row, values=list(QUALITY), variable=self.quality_var, width=170).pack(side="left", padx=6)
+
+        primary_button(self.body, "Converter", self.convert).pack(fill="x", pady=(12, 0))
+
+    def browse(self, filetypes=None):
+        super().browse([("Vídeos/GIFs", "*.mp4 *.mkv *.mov *.avi *.webm *.gif *.m4v"), ("Todos os arquivos", "*.*")])
+
+    def codec_args(self, fmt: str, t: float) -> list[str]:
+        if fmt == "MP4":
+            return ["-vf", EVEN_DIMENSIONS, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(_lerp(18, 40, t)),
+                    "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
+        if fmt == "WebM":
+            return ["-vf", EVEN_DIMENSIONS, "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", str(_lerp(30, 50, t)),
+                    "-row-mt", "1", "-c:a", "libopus"]
+        if fmt == "GIF":
+            # Paleta otimizada por vídeo: cores bem melhores que a paleta padrão.
+            width = _lerp(480, 320, t)
+            return ["-filter_complex",
+                    f"fps=10,scale={width}:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse",
+                    "-loop", "0"]
+        if fmt == "MP3":
+            return ["-vn", "-c:a", "libmp3lame", "-q:a", str(_lerp(2, 8, t))]
+        if fmt == "AVI":
+            return ["-vf", EVEN_DIMENSIONS, "-c:v", "mpeg4", "-q:v", str(_lerp(2, 25, t)), "-c:a", "libmp3lame"]
+        if fmt == "OGG":
+            return ["-vf", EVEN_DIMENSIONS, "-c:v", "libtheora", "-q:v", str(_lerp(8, 1, t)), "-c:a", "libvorbis"]
+        raise ValueError(fmt)
+
+    def convert(self):
+        if not self.info:
+            dialogs.error("Erro", "Escolha um arquivo primeiro.")
+            return
+        rng = self.read_range()
+        if not rng:
+            return
+        start, duration = rng
+        fmt = self.format_var.get()
+        ext, label = FORMATS[fmt]
+        if fmt == "MP3" and not self.info.has_audio:
+            dialogs.error("Erro", "Este arquivo não tem áudio para extrair.")
+            return
+        out = self.ask_save_file(ext, [(label, f"*{ext}")], source=self.info.path, suffix="_convertido")
+        if not out:
+            return
+        args = [*self.range_args(start), "-i", self.info.path, *self.duration_args(duration),
+                *self.codec_args(fmt, QUALITY[self.quality_var.get()]), out]
+        self.runner.run(f"Convertendo para {fmt}", lambda job: job.ffmpeg(args, duration),
+                        on_success=lambda _: dialogs.info("Pronto!", f"Arquivo salvo em:\n{out}"))
