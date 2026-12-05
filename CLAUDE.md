@@ -36,6 +36,7 @@ ui/
   base_tab.py       BaseTab, AppContext, FileField, primary_button, section
   job_runner.py     JobRunner (barra de status no rodapé) + Job
   dialogs.py        info/warning/error/ask_yes_no via CTkMessagebox
+  filepicker.py     seletor de arquivos nativo: xdg-desktop-portal (jeepney) -> zenity -> tkinter.filedialog
   thumb_grid.py     grade de miniaturas com seleção ordenada (PDF e Vídeo -> Imagens)
   reorder_window.py janela de reordenar/remover itens antes de exportar
 tabs/               uma ferramenta por página (subclasses de BaseTab)
@@ -47,7 +48,8 @@ tabs/               uma ferramenta por página (subclasses de BaseTab)
 - **`TAB_NAME` é chave de configuração** (`default_folders` no JSON do usuário). Renomear uma aba faz o usuário perder a pasta salva.
 - **Nunca rode o ffmpeg na thread da interface.** Use `self.runner.run(título, work, on_success=...)`; dentro de `work(job)`, chame `job.ffmpeg(args, duration)`. `args` não inclui `ffmpeg -y` (o `FFmpegProcess` já adiciona) e **o último argumento tem de ser o arquivo de saída**: em erro ou cancelamento esse arquivo é apagado. Os callbacks rodam na thread da interface. Passar `duration` dá uma barra de progresso real; sem ela, a barra fica indeterminada.
 - Capture em variáveis locais o que `work` precisa (ex.: `duration = self.info.duration`) antes de chamar `runner.run`: o usuário pode carregar outro arquivo enquanto o job roda.
-- **Diálogos:** use `ui.dialogs`, não `tkinter.messagebox`. Arquivo de saída: `self.ask_save_file(ext, filetypes, source=..., suffix=...)`, que sugere um nome, deixa o diálogo nativo confirmar a sobrescrita e recusa salvar por cima da entrada.
+- **Diálogos:** use `ui.dialogs`, não `tkinter.messagebox`.
+- **Abrir/salvar arquivos:** use `ui.filepicker` (`open_file`, `open_files`, `save_file`, `choose_folder`), **nunca `tkinter.filedialog` direto**. Ele usa o seletor do sistema via xdg-desktop-portal (o mesmo dos outros apps, inclusive no Wayland), cai para `zenity` e por último para o Tk. O seletor roda numa thread enquanto a interface espera em `wait_variable`, então a janela não congela. Os seletores nativos não acrescentam a extensão: `save_file(defaultextension=...)` faz isso e confirma a sobrescrita nesse caso. Nas abas, prefira `self.browse()`, `self.ask_open_files()` e `self.ask_save_file(ext, filetypes, source=..., suffix=...)`, que sugerem um nome e recusam salvar por cima da entrada.
 - **Drag & drop:** o `tkinterdnd2` injeta `drop_target_register`/`dnd_bind` em todo widget Tk. A `BaseTab` já se registra e faz o parse com `tk.splitlist`. Para receber vários arquivos, sobrescreva `on_files_dropped(paths)`.
 - **Não use `self.grid` como atributo** em widgets (sobrescreve o método `grid()` do Tk). O mesmo vale para `pack`, `place`, `config` etc.
 - Imagens em widgets CTk: use `ctk.CTkImage` e guarde a referência num atributo (senão o GC apaga a imagem). O `tk.Canvas` do crop usa `ImageTk.PhotoImage`.
@@ -73,4 +75,4 @@ Veio do projeto separado "Split Img Tool" (PyQt6), que continua em `~/Documentos
 
 ## Dependências
 
-Fixadas em `requirements.txt` (`customtkinter`, `CTkMessagebox`, `tkinterdnd2-universal`, `pillow`, `PyMuPDF`). O PyQt6 do projeto original **não** é dependência. O `venv/` fica dentro do repositório, mas está no `.gitignore`.
+Fixadas em `requirements.txt` (`customtkinter`, `CTkMessagebox`, `jeepney`, `tkinterdnd2-universal`, `pillow`, `PyMuPDF`). O PyQt6 do projeto original **não** é dependência. O `venv/` fica dentro do repositório, mas está no `.gitignore`.

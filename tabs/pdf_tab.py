@@ -3,13 +3,12 @@ from __future__ import annotations
 
 import os
 import zipfile
-from tkinter import filedialog
 
 import customtkinter as ctk
 import fitz  # PyMuPDF
 from PIL import Image
 
-from ui import dialogs
+from ui import dialogs, filepicker
 from ui.base_tab import BaseTab, FileField
 from ui.reorder_window import ReorderWindow
 from ui.thumb_grid import ThumbGrid
@@ -97,7 +96,7 @@ class PDFSplitTab(BaseTab):
 
     def _ask_out(self, window, ext, filetypes, suffix):
         initialfile = os.path.splitext(os.path.basename(self.pdf_path))[0] + suffix + ext
-        out = filedialog.asksaveasfilename(parent=window, initialdir=self.initial_dir(), initialfile=initialfile,
+        out = filepicker.save_file(window, initialdir=self.initial_dir(), initialfile=initialfile,
                                            defaultextension=ext, filetypes=filetypes)
         if out and os.path.exists(out) and os.path.samefile(out, self.pdf_path):
             dialogs.error("Erro", "O arquivo de saída não pode ser o PDF original.")

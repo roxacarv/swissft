@@ -1,8 +1,6 @@
-from tkinter import filedialog
-
 import customtkinter as ctk
 
-from ui import dialogs
+from ui import dialogs, filepicker
 from ui.base_tab import BaseTab, section
 
 THEMES = {"Sistema": "system", "Claro": "light", "Escuro": "dark"}
@@ -45,7 +43,7 @@ class ConfigTab(BaseTab):
         ctk.set_appearance_mode(theme)
 
     def pick_folder(self, var):
-        folder = filedialog.askdirectory(initialdir=var.get() or None)
+        folder = filepicker.choose_folder(self, initialdir=var.get())
         if folder:
             var.set(folder)
 

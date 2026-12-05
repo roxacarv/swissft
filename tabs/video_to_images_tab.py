@@ -5,13 +5,12 @@ import os
 import shutil
 import tempfile
 import zipfile
-from tkinter import filedialog
 
 import customtkinter as ctk
 from PIL import Image
 
 from core.ffmpeg import probe
-from ui import dialogs
+from ui import dialogs, filepicker
 from ui.base_tab import BaseTab, FileField
 from ui.reorder_window import ReorderWindow
 from ui.thumb_grid import ThumbGrid
@@ -115,7 +114,7 @@ class VideoToImagesTab(BaseTab):
                       actions=[("Exportar ZIP", self.export_zip), ("Salvar numa pasta", self.export_folder)])
 
     def export_zip(self, paths, window):
-        out = filedialog.asksaveasfilename(parent=window, initialdir=self.initial_dir(), defaultextension=".zip",
+        out = filepicker.save_file(window, initialdir=self.initial_dir(), defaultextension=".zip",
                                            filetypes=[("ZIP", "*.zip")])
         if not out:
             return
@@ -130,7 +129,7 @@ class VideoToImagesTab(BaseTab):
         dialogs.info("Pronto!", f"ZIP salvo em:\n{out}")
 
     def export_folder(self, paths, window):
-        folder = filedialog.askdirectory(parent=window, initialdir=self.initial_dir())
+        folder = filepicker.choose_folder(window, initialdir=self.initial_dir())
         if not folder:
             return
         try:

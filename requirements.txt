@@ -1,6 +1,7 @@
 CTkMessagebox==2.7
 customtkinter==6.0.0
 darkdetect==0.8.0
+jeepney==0.9.0
 packaging==25.0
 pillow==12.1.0
 PyMuPDF==1.26.7

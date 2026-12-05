@@ -7,14 +7,13 @@ from __future__ import annotations
 import os
 import tempfile
 import tkinter as tk
-from tkinter import filedialog
 
 import customtkinter as ctk
 from PIL import Image, ImageTk
 
 from core.image_splitter import (OUTPUT_FORMATS, SplitParams, compute_output_size,
                                  compute_tile_geometry, default_format, load_image, split_image)
-from ui import dialogs
+from ui import dialogs, filepicker
 from ui.base_tab import BaseTab, primary_button
 
 IMAGE_TYPES = [("Imagens", "*.png *.jpg *.jpeg *.webp *.bmp *.gif"), ("Todos os arquivos", "*.*")]
@@ -219,7 +218,7 @@ class ImageSplitTab(BaseTab):
         self.quality.configure(state=state)
 
     def pick_out_dir(self):
-        folder = filedialog.askdirectory(initialdir=self.out_dir_var.get() or self.initial_dir())
+        folder = filepicker.choose_folder(self, "Pasta de saída", self.out_dir_var.get() or self.initial_dir())
         if folder:
             self.out_dir_var.set(folder)
 
@@ -310,7 +309,7 @@ class ImageSplitTab(BaseTab):
         out_dir = self.out_dir_var.get().strip()
         if self.zip_var.get():
             stem = os.path.splitext(os.path.basename(self.path))[0]
-            zip_path = filedialog.asksaveasfilename(initialdir=self.initial_dir(), initialfile=f"{stem}_pedacos.zip",
+            zip_path = filepicker.save_file(self, initialdir=self.initial_dir(), initialfile=f"{stem}_pedacos.zip",
                                                     defaultextension=".zip", filetypes=[("ZIP", "*.zip")])
             if not zip_path:
                 return
