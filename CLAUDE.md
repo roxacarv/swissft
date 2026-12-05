@@ -1,11 +1,11 @@
 # CLAUDE.md
 
-App desktop em Python chamado **Swissft** (antes "ronop"; o repositório e as pastas ainda usam esse nome) para edição simples de vídeo, imagem e PDF. A interface é **CustomTkinter 6** e o trabalho pesado é feito chamando os binários **ffmpeg/ffprobe** (vídeo), **Pillow** (dividir imagem) e **PyMuPDF** (`fitz`, PDF). Todo o texto da interface é em **português do Brasil**: mantenha assim.
+App desktop em Python chamado **Swissft** (antes "ronop") para edição simples de vídeo, imagem e PDF. Repositório: `roxacarv/swissft`; pasta local: `~/Documentos/swissft/swissft`. A interface é **CustomTkinter 6** e o trabalho pesado é feito chamando os binários **ffmpeg/ffprobe** (vídeo), **Pillow** (dividir imagem) e **PyMuPDF** (`fitz`, PDF). Todo o texto da interface é em **português do Brasil**: mantenha assim.
 
 ## Rodar
 
 ```bash
-cd ronop
+cd swissft
 python3 -m venv venv && venv/bin/pip install -r requirements.txt   # só na primeira vez
 venv/bin/python swissft.py
 ```
