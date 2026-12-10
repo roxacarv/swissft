@@ -22,24 +22,60 @@
 
 ## 🚀 Instalação
 
-Você precisa de **Python 3**, **FFmpeg 6+** e do **Tk**:
+Você precisa de **Python 3**, **FFmpeg 6+** e do **Tk**. Escolha o seu sistema:
+
+### 🐧 Linux (Debian, Ubuntu e derivados)
 
 ```bash
 sudo apt install ffmpeg python3-tk python3-venv
 ```
 
-Depois, dentro da pasta do projeto:
+Dentro da pasta do projeto:
 
 ```bash
 python3 -m venv venv
 venv/bin/pip install -r requirements.txt
+venv/bin/python swissft.py
 ```
+
+### 🍎 macOS (Homebrew)
+
+> ⚠️ Possivelmente funcional, não testado num sistema real.
+
+```bash
+brew install python python-tk ffmpeg
+```
+
+Dentro da pasta do projeto:
+
+```bash
+python3 -m venv venv
+venv/bin/pip install -r requirements.txt
+venv/bin/python swissft.py
+```
+
+### 🪟 Windows
+
+> ⚠️ Possivelmente funcional, não testado num sistema real.
+
+1. Instale o **Python 3** pelo [python.org](https://www.python.org/downloads/) e marque **"Add python.exe to PATH"** (o Tk já vem junto)
+2. Instale o **FFmpeg** no PowerShell:
+
+   ```powershell
+   winget install Gyan.FFmpeg
+   ```
+
+3. Feche e abra o terminal de novo. Dentro da pasta do projeto:
+
+   ```powershell
+   python -m venv venv
+   venv\Scripts\pip install -r requirements.txt
+   venv\Scripts\python swissft.py
+   ```
 
 ## ▶️ Como usar
 
-```bash
-venv/bin/python swissft.py
-```
+Abra o app com o último comando da instalação do seu sistema e:
 
 1. 👈 Escolha a ferramenta na barra lateral
 2. 📂 Abra o arquivo pelo botão **ou arraste e solte** na janela
@@ -61,6 +97,8 @@ venv/bin/python swissft.py split-image foto.png --mode grid --rows 2 --cols 3 --
 # mesma coisa, já empacotada num .zip
 venv/bin/python swissft.py split-image foto.png --mode grid --rows 2 --cols 3 --zip pedacos.zip
 ```
+
+> 🪟 No Windows, troque `venv/bin/python` por `venv\Scripts\python`.
 
 Modos: `grid`, `fixed`, `vertical`, `horizontal`, `custom`. Veja todas as opções com:
 
