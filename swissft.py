@@ -56,27 +56,34 @@ class SwissftApp(ctk.CTk, TkinterDnD.DnDWrapper):
         content.grid_rowconfigure(0, weight=1)
         content.grid_columnconfigure(0, weight=1)
 
+        # As páginas só são construídas na primeira vez que abrem: criar todos os widgets do
+        # CustomTkinter na partida custava mais de 1 s. Nome, ícone e ordem vêm dos atributos de classe.
+        self.content, self.ctx = content, ctx
         self.pages: dict[str, ctk.CTkFrame] = {}
         self.nav: dict[str, ctk.CTkButton] = {}
-        pages = [cls(content, ctx) for cls in TOOLS]
-        pages.append(ConfigTab(content, ctx, [cls.TAB_NAME for cls in TOOLS]))
+        names = [cls.TAB_NAME for cls in TOOLS]
+        self.factories = {cls.TAB_NAME: (lambda c=cls: c(content, ctx)) for cls in TOOLS}
+        self.factories[ConfigTab.TAB_NAME] = lambda: ConfigTab(content, ctx, names)
 
-        for i, page in enumerate(pages):
-            page.grid(row=0, column=0, sticky="nsew")
-            self.pages[page.TAB_NAME] = page
+        entries = [(cls.TAB_NAME, cls.ICON, i + 1) for i, cls in enumerate(TOOLS)]
+        entries.append((ConfigTab.TAB_NAME, ConfigTab.ICON, len(TOOLS) + 2))  # Configurar fica no rodapé
+        for name, icon, row in entries:
             btn = ctk.CTkButton(
-                sidebar, text=f"{page.ICON}   {page.TAB_NAME}", anchor="w", height=38, corner_radius=8,
+                sidebar, text=f"{icon}   {name}", anchor="w", height=38, corner_radius=8,
                 fg_color="transparent", text_color=("gray10", "gray90"), hover_color=("gray75", "gray25"),
-                command=lambda n=page.TAB_NAME: self.show(n))
-            row = i + 1 if page is not pages[-1] else len(TOOLS) + 2  # Configurar fica no rodapé
+                command=lambda n=name: self.show(n))
             btn.grid(row=row, column=0, padx=10, pady=2, sticky="ew")
-            self.nav[page.TAB_NAME] = btn
+            self.nav[name] = btn
         ctk.CTkFrame(sidebar, height=12, fg_color="transparent").grid(row=len(TOOLS) + 3, column=0)
 
         self.show(TOOLS[0].TAB_NAME)
         self.after(300, self.check_dependencies)
 
     def show(self, name: str):
+        if name not in self.pages:
+            page = self.factories[name]()
+            page.grid(row=0, column=0, sticky="nsew")
+            self.pages[name] = page
         self.pages[name].tkraise()
         for n, btn in self.nav.items():
             btn.configure(fg_color=("gray75", "gray25") if n == name else "transparent")
