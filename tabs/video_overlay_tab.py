@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import tempfile
 import tkinter as tk
 from tkinter import colorchooser
@@ -12,9 +13,9 @@ from PIL import Image, ImageTk
 from core.ffmpeg import MediaInfo, extract_frame, probe
 from core.timeutil import format_time, parse_time
 from core.video_overlay import (
-    DEFAULT_FONT, KIND_BALLOON, KIND_EMOJI, KIND_LABELS, KIND_TEXT, PICKER_EMOJIS, TAILS, Canvas,
+    DEFAULT_FONT, KIND_BALLOON, KIND_BAND, KIND_EMOJI, KIND_LABELS, KIND_TEXT, PICKER_EMOJIS, TAILS, Canvas,
     Overlay, available_fonts, build_args, default_size, emoji_available, overlay_x, overlay_y,
-    render_overlay)
+    render_base, render_overlay, rotate_image)
 from ui import dialogs
 from ui.base_tab import BaseTab, primary_button
 
@@ -27,6 +28,8 @@ MARGIN_PRESETS = {
     "Moldura": (0.06, 0.06, 0.06, 0.06),
 }
 SELECT_COLOR = "#3b8ed0"
+HANDLE = 6          # meia largura das alças, em pixels da tela
+ROT_DIST = 28       # distância da alça de rotação acima da caixa
 
 
 def _valid_color(value: str) -> bool:
@@ -44,9 +47,11 @@ class ColorField(ctk.CTkFrame):
                                      border_color=("gray50", "gray60"), command=self.pick)
         self.current.pack(side="left", padx=(0, 6))
         for color in SWATCHES:
-            ctk.CTkButton(self, text="", width=18, height=18, corner_radius=4, fg_color=color, hover_color=color,
-                          border_width=1, border_color=("gray60", "gray40"),
-                          command=lambda c=color: self.var.set(c)).pack(side="left", padx=1)
+            # Quadrados do Tk puro: um CTkButton por cor deixava a aba lenta para abrir.
+            swatch = tk.Frame(self, width=18, height=18, bg=color, cursor="hand2",
+                              highlightthickness=1, highlightbackground="#808080")
+            swatch.pack(side="left", padx=2)
+            swatch.bind("<Button-1>", lambda e, c=color: self.var.set(c))
         self.var.trace_add("write", lambda *_: self.sync())
         self.sync()
 
@@ -85,7 +90,7 @@ class VideoOverlayTab(BaseTab):
     TAB_NAME = "Texto e Emojis"
     ICON = "💬"
     SUBTITLE = ("Escreva texto, balões e emojis em cima do vídeo, em qualquer trecho, "
-                "e gere um novo vídeo. Arraste os elementos na prévia.")
+                "e gere um novo vídeo. Arraste, gire e redimensione os elementos na prévia.")
 
     def __init__(self, master, ctx):
         super().__init__(master, ctx)
@@ -144,10 +149,10 @@ class VideoOverlayTab(BaseTab):
         card = self.card(panel, "Elementos")
         row = ctk.CTkFrame(card, fg_color="transparent")
         row.pack(fill="x", padx=10)
-        for kind, text in ((KIND_TEXT, "+ Texto"), (KIND_BALLOON, "+ Balão")):
-            ctk.CTkButton(row, text=text, width=90, command=lambda k=kind: self.add_item(k)).pack(
+        for kind, text in ((KIND_TEXT, "+ Texto"), (KIND_BAND, "+ Faixa"), (KIND_BALLOON, "+ Balão")):
+            ctk.CTkButton(row, text=text, width=60, command=lambda k=kind: self.add_item(k)).pack(
                 side="left", expand=True, fill="x", padx=2)
-        ctk.CTkButton(row, text="+ Emoji", width=90, command=self.pick_emoji).pack(
+        ctk.CTkButton(row, text="+ Emoji", width=60, command=self.pick_emoji).pack(
             side="left", expand=True, fill="x", padx=2)
         self.list_frame = ctk.CTkFrame(card, fg_color="transparent")
         self.list_frame.pack(fill="x", padx=10, pady=6)
@@ -174,7 +179,11 @@ class VideoOverlayTab(BaseTab):
         self.v_end = ctk.StringVar()
         self.v_scroll = ctk.BooleanVar(value=False)
         self.v_period = ctk.StringVar(value="6")
-        for v in (self.v_size, self.v_font, self.v_color, self.v_bg, self.v_tail, self.v_outline,
+        self.v_angle = ctk.StringVar(value="0")
+        self.v_opacity = ctk.DoubleVar(value=100)
+        self.v_bgop = ctk.DoubleVar(value=60)
+        self.v_bwidth = ctk.DoubleVar(value=100)
+        for v in (self.v_opacity, self.v_bgop, self.v_bwidth, self.v_angle, self.v_size, self.v_font, self.v_color, self.v_bg, self.v_tail, self.v_outline,
                   self.v_start, self.v_end, self.v_scroll, self.v_period):
             v.trace_add("write", lambda *_: self.apply_props())
 
@@ -183,14 +192,22 @@ class VideoOverlayTab(BaseTab):
         ctk.CTkLabel(row, text="Tamanho", width=58, anchor="w").pack(side="left")
         ctk.CTkEntry(row, textvariable=self.v_size, width=56).pack(side="left", padx=(0, 8))
         ctk.CTkOptionMenu(row, values=available_fonts(), variable=self.v_font, width=130).pack(side="left")
+        row = ctk.CTkFrame(p, fg_color="transparent")
+        row.pack(fill="x", padx=10, pady=2)
+        ctk.CTkLabel(row, text="Rotação", width=58, anchor="w").pack(side="left")
+        ctk.CTkEntry(row, textvariable=self.v_angle, width=56).pack(side="left")
+        ctk.CTkLabel(row, text="° (ou use as alças na prévia)", text_color=("gray40", "gray60")).pack(side="left", padx=6)
         ColorField(p, "Cor", self.v_color).pack(fill="x", padx=10, pady=2)
         # Opções só de balão: o contêiner fica sempre no lugar e encolhe a zero quando vazio.
         self.balloon_opts = ctk.CTkFrame(p, fg_color="transparent", width=1, height=1)
         self.balloon_opts.pack(fill="x")
         self.bg_field = ColorField(self.balloon_opts, "Fundo", self.v_bg)
+        self.bgop_row = self.slider_row(self.balloon_opts, "Opac. fundo", self.v_bgop)
+        self.bwidth_row = self.slider_row(self.balloon_opts, "Largura", self.v_bwidth, low=10)
         self.tail_row = ctk.CTkFrame(self.balloon_opts, fg_color="transparent")
         ctk.CTkLabel(self.tail_row, text="Ponta", width=58, anchor="w").pack(side="left")
         ctk.CTkOptionMenu(self.tail_row, values=TAILS, variable=self.v_tail, width=110).pack(side="left")
+        self.slider_row(p, "Opacidade", self.v_opacity).pack(fill="x", padx=10, pady=2)
         ctk.CTkCheckBox(p, text="Contorno / borda", variable=self.v_outline).pack(anchor="w", padx=10, pady=4)
 
         row = ctk.CTkFrame(p, fg_color="transparent")
@@ -217,6 +234,7 @@ class VideoOverlayTab(BaseTab):
         self.canvas.bind("<Configure>", lambda e: self.redraw())
         self.canvas.bind("<Button-1>", self.on_press)
         self.canvas.bind("<B1-Motion>", self.on_motion)
+        self.canvas.bind("<Motion>", self.on_hover)
         self.canvas.bind("<ButtonRelease-1>", lambda e: setattr(self, "drag", None))
 
         bar = ctk.CTkFrame(self.body, fg_color="transparent")
@@ -227,6 +245,18 @@ class VideoOverlayTab(BaseTab):
         self.slider.grid(row=0, column=0, sticky="ew", padx=(0, 12))
         self.time_label = ctk.CTkLabel(bar, text="00:00:00.000", width=100)
         self.time_label.grid(row=0, column=1)
+
+    @staticmethod
+    def slider_row(master, label: str, variable: ctk.DoubleVar, low: int = 0) -> ctk.CTkFrame:
+        """Rótulo + controle deslizante de porcentagem (low..100) + valor."""
+        row = ctk.CTkFrame(master, fg_color="transparent")
+        ctk.CTkLabel(row, text=label, width=74, anchor="w").pack(side="left")
+        value = ctk.CTkLabel(row, text="", width=40, anchor="e")
+        value.pack(side="right")
+        ctk.CTkSlider(row, from_=low, to=100, variable=variable).pack(side="left", fill="x", expand=True)
+        variable.trace_add("write", lambda *_: value.configure(text=f"{variable.get():.0f}%"))
+        value.configure(text=f"{variable.get():.0f}%")
+        return row
 
     @staticmethod
     def card(master, title: str) -> ctk.CTkFrame:
@@ -308,7 +338,11 @@ class VideoOverlayTab(BaseTab):
         cv = self.margins()
         cw, ch = cv.size_for(self.info)
         ov = Overlay(kind=kind, size=default_size(ch, kind))
-        ov.text = text or {KIND_TEXT: "Seu texto aqui", KIND_BALLOON: "Olá!", KIND_EMOJI: "😀"}[kind]
+        ov.text = text or {KIND_TEXT: "Seu texto aqui", KIND_BALLOON: "Olá!", KIND_EMOJI: "😀",
+                           KIND_BAND: "Texto da faixa"}[kind]
+        if kind == KIND_BAND:
+            ov.size = default_size(ch, KIND_TEXT) * 4 // 5
+            ov.bg, ov.bg_opacity, ov.outline = "#000000", 0.6, False
         if kind == KIND_BALLOON:
             ov.color = "#000000"
         if kind == KIND_EMOJI:
@@ -318,6 +352,8 @@ class VideoOverlayTab(BaseTab):
             ov.cy = 1 - cv.bottom / 2 / ch
         elif cv.top:
             ov.cy = cv.top / 2 / ch
+        if kind == KIND_BAND:  # a faixa nasce sobre a imagem, perto da base do vídeo
+            ov.cy = (cv.top + self.info.height * 0.88) / ch
         self.items.append(ov)
         self.select(len(self.items) - 1)
 
@@ -379,11 +415,15 @@ class VideoOverlayTab(BaseTab):
                 self.text_box.delete("1.0", "end")
                 self.text_box.insert("1.0", ov.text)
                 self.v_size.set(str(ov.size))
+                self.v_angle.set(f"{ov.angle:g}")
                 self.v_font.set(ov.font)
                 self.v_color.set(ov.color)
                 self.v_bg.set(ov.bg)
                 self.v_tail.set(ov.tail)
                 self.v_outline.set(ov.outline)
+                self.v_opacity.set(round(ov.opacity * 100))
+                self.v_bgop.set(round(ov.bg_opacity * 100))
+                self.v_bwidth.set(round(ov.band_width * 100))
                 self.v_start.set(format_time(ov.start))
                 self.v_end.set(format_time(ov.end) if ov.end is not None else "")
                 self.v_scroll.set(ov.scroll)
@@ -393,12 +433,13 @@ class VideoOverlayTab(BaseTab):
                 self.text_box.configure(state="disabled")
         finally:
             self.loading = False
-        balloon = bool(ov and ov.kind == KIND_BALLOON)
-        for widget in (self.bg_field, self.tail_row):
-            if balloon:
-                widget.pack(fill="x", padx=10, pady=2)
-            else:
-                widget.pack_forget()
+        kind = ov.kind if ov else None
+        shown = {KIND_BALLOON: [self.bg_field, self.tail_row],
+                 KIND_BAND: [self.bg_field, self.bgop_row, self.bwidth_row]}.get(kind, [])
+        for widget in (self.bg_field, self.tail_row, self.bgop_row, self.bwidth_row):
+            widget.pack_forget()
+        for widget in shown:
+            widget.pack(fill="x", padx=10, pady=2)
 
     def apply_props(self):
         """Copia os campos para o elemento selecionado."""
@@ -410,6 +451,10 @@ class VideoOverlayTab(BaseTab):
             ov.size = max(4, min(1000, int(self.v_size.get())))
         except ValueError:
             pass
+        try:
+            ov.angle = float(self.v_angle.get().replace(",", ".")) % 360
+        except ValueError:
+            pass
         ov.font = self.v_font.get()
         if _valid_color(self.v_color.get()):
             ov.color = self.v_color.get()
@@ -417,6 +462,9 @@ class VideoOverlayTab(BaseTab):
             ov.bg = self.v_bg.get()
         ov.tail = self.v_tail.get()
         ov.outline = self.v_outline.get()
+        ov.opacity = min(1.0, max(0.0, self.v_opacity.get() / 100))
+        ov.bg_opacity = min(1.0, max(0.0, self.v_bgop.get() / 100))
+        ov.band_width = min(1.0, max(0.1, self.v_bwidth.get() / 100))
         ov.scroll = self.v_scroll.get()
         try:
             ov.scroll_secs = max(0.5, float(self.v_period.get().replace(",", ".")))
@@ -443,13 +491,18 @@ class VideoOverlayTab(BaseTab):
         return value
 
     # ------------------------------------------------------------ Desenho --- #
-    def overlay_image(self, ov: Overlay) -> Image.Image:
-        key = ov.render_key()
+    def base_image(self, ov: Overlay) -> Image.Image:
+        """Desenho sem rotação (em cache); as alças usam o tamanho dele."""
+        cw = self.canvas_size()[0]
+        key = (ov.render_key(), cw if ov.kind == KIND_BAND else 0)
         if key not in self._render_cache:
             if len(self._render_cache) > 64:
                 self._render_cache.clear()
-            self._render_cache[key] = render_overlay(ov)
+            self._render_cache[key] = render_base(ov, cw)
         return self._render_cache[key]
+
+    def overlay_image(self, ov: Overlay) -> Image.Image:
+        return rotate_image(self.base_image(ov), ov.angle)
 
     def redraw(self):
         c = self.canvas
@@ -487,38 +540,111 @@ class VideoOverlayTab(BaseTab):
             self._tk_refs.append(photo)
             px, py = ox + x * s, oy + y * s
             c.create_image(px, py, anchor="nw", image=photo)
-            self._boxes.append((i, px, py, px + scaled[0], py + scaled[1]))
+            base = self.base_image(ov)
+            geo = (i, px + scaled[0] / 2, py + scaled[1] / 2, base.width * s / 2, base.height * s / 2, ov.angle)
+            self._boxes.append(geo)
             if selected:
                 outside = not ov.active_at(self.t)
-                c.create_rectangle(px, py, px + scaled[0], py + scaled[1], outline=SELECT_COLOR, width=2,
-                                   dash=(4, 3) if outside else None)
+                corners = [self.local_to_screen(geo, dx, dy) for dx, dy in
+                           ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+                c.create_polygon(*[v for pt in corners for v in pt], outline=SELECT_COLOR, fill="", width=2,
+                                 dash=(4, 3) if outside else None)
+                top = self.local_to_screen(geo, 0, -1)
+                rot = self.rot_handle(geo)
+                c.create_line(*top, *rot, fill=SELECT_COLOR, width=2)
+                c.create_oval(rot[0] - HANDLE, rot[1] - HANDLE, rot[0] + HANDLE, rot[1] + HANDLE,
+                              fill="white", outline=SELECT_COLOR, width=2)
+                for hx, hy in corners:
+                    c.create_rectangle(hx - HANDLE + 1, hy - HANDLE + 1, hx + HANDLE - 1, hy + HANDLE - 1,
+                                       fill="white", outline=SELECT_COLOR, width=2)
                 if outside:
                     c.create_text(px, py - 4, anchor="sw", fill="#ffd60a", text="fora do intervalo neste instante")
         # Borda da tela final (útil quando a cor da margem é parecida com o fundo da janela).
         c.create_rectangle(ox, oy, ox + W * s, oy + H * s, outline="#555555")
 
     # -------------------------------------------------------------- Mouse --- #
+    @staticmethod
+    def local_to_screen(geo, fx: float, fy: float) -> tuple[float, float]:
+        """Ponto da caixa sem rotação (fx, fy em -1..1, y para baixo) na tela, já girado."""
+        _, cx, cy, hw, hh, angle = geo
+        a = math.radians(angle)
+        dx, dy = fx * hw, fy * hh
+        return cx + dx * math.cos(a) + dy * math.sin(a), cy - dx * math.sin(a) + dy * math.cos(a)
+
+    def rot_handle(self, geo) -> tuple[float, float]:
+        top = self.local_to_screen(geo, 0, -1)
+        a = math.radians(geo[5])
+        return top[0] - ROT_DIST * math.sin(a), top[1] - ROT_DIST * math.cos(a)
+
+    @staticmethod
+    def inside(geo, mx: float, my: float) -> bool:
+        _, cx, cy, hw, hh, angle = geo
+        a = math.radians(angle)
+        vx, vy = mx - cx, my - cy
+        return abs(vx * math.cos(a) - vy * math.sin(a)) <= hw and abs(vx * math.sin(a) + vy * math.cos(a)) <= hh
+
+    def hit_test(self, mx: float, my: float):
+        """Retorna ("rotate"|"resize"|"move", geo) ou None. As alças só existem no elemento selecionado."""
+        geo = next((g for g in self._boxes if g[0] == self.sel), None)
+        if geo:
+            rx, ry = self.rot_handle(geo)
+            if math.hypot(mx - rx, my - ry) <= HANDLE + 4:
+                return "rotate", geo
+            for fx, fy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                hx, hy = self.local_to_screen(geo, fx, fy)
+                if abs(mx - hx) <= HANDLE + 3 and abs(my - hy) <= HANDLE + 3:
+                    return "resize", geo
+        hit = next((g for g in reversed(self._boxes) if self.inside(g, mx, my)), None)
+        return ("move", hit) if hit else None
+
+    def on_hover(self, event):
+        if not self.drag:
+            hit = self.hit_test(event.x, event.y)
+            self.canvas.configure(cursor={"rotate": "exchange", "resize": "sizing", "move": "fleur"}.get(
+                hit[0] if hit else None, "arrow"))
+
     def on_press(self, event):
-        hit = next((b for b in reversed(self._boxes) if b[1] <= event.x <= b[3] and b[2] <= event.y <= b[4]), None)
+        hit = self.hit_test(event.x, event.y)
         if not hit:
             self.drag = None
             if self.sel is not None:
                 self.select(None)
             return
-        index = hit[0]
-        if index != self.sel:
-            self.select(index)
-        ov = self.items[index]
-        self.drag = {"mx": event.x, "my": event.y, "cx": ov.cx, "cy": ov.cy}
+        mode, geo = hit
+        if geo[0] != self.sel:
+            self.select(geo[0])
+        ov = self.items[geo[0]]
+        self.drag = {"mode": mode, "mx": event.x, "my": event.y, "cx": ov.cx, "cy": ov.cy, "size": ov.size,
+                     "center": (geo[1], geo[2]),
+                     "dist": max(1.0, math.hypot(event.x - geo[1], event.y - geo[2]))}
 
     def on_motion(self, event):
         ov = self.current()
         if not self.drag or not ov:
             return
+        d = self.drag
         _, _, s, W, H = self.view
-        if not ov.scroll:  # o letreiro só muda de altura
-            ov.cx = min(1.0, max(0.0, self.drag["cx"] + (event.x - self.drag["mx"]) / s / W))
-        ov.cy = min(1.0, max(0.0, self.drag["cy"] + (event.y - self.drag["my"]) / s / H))
+        mode = d["mode"]
+        if mode == "move":
+            if not ov.scroll:  # o letreiro só muda de altura
+                ov.cx = min(1.0, max(0.0, d["cx"] + (event.x - d["mx"]) / s / W))
+            ov.cy = min(1.0, max(0.0, d["cy"] + (event.y - d["my"]) / s / H))
+        elif mode == "resize":  # a distância ao centro dá o fator, qualquer que seja a rotação
+            dist = math.hypot(event.x - d["center"][0], event.y - d["center"][1])
+            ov.size = max(8, min(1000, round(d["size"] * dist / d["dist"])))
+        else:
+            vx, vy = event.x - d["center"][0], event.y - d["center"][1]
+            angle = math.degrees(math.atan2(-vx, -vy)) % 360
+            if event.state & 0x1:  # Shift: de 15 em 15 graus
+                angle = round(angle / 15) * 15 % 360
+            ov.angle = angle
+        if mode != "move":
+            self.loading = True
+            try:
+                self.v_size.set(str(ov.size))
+                self.v_angle.set(f"{ov.angle:.0f}")
+            finally:
+                self.loading = False
         self.redraw()
 
     # ---------------------------------------------------------- Renderizar -- #

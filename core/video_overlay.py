@@ -16,8 +16,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from core.ffmpeg import H264_ARGS, MediaInfo, mp4_audio_args
 
-KIND_TEXT, KIND_BALLOON, KIND_EMOJI = "texto", "balao", "emoji"
-KIND_LABELS = {KIND_TEXT: "Texto", KIND_BALLOON: "Balão", KIND_EMOJI: "Emoji"}
+KIND_TEXT, KIND_BALLOON, KIND_EMOJI, KIND_BAND = "texto", "balao", "emoji", "faixa"
+KIND_LABELS = {KIND_TEXT: "Texto", KIND_BALLOON: "Balão", KIND_EMOJI: "Emoji", KIND_BAND: "Faixa"}
 TAILS = ["Baixo", "Cima", "Esquerda", "Direita", "Sem ponta"]
 
 # Fontes procuradas em cada sistema (a primeira que existir vence).
@@ -93,10 +93,15 @@ class Overlay:
     end: float | None = None    # None = até o fim do vídeo
     scroll: bool = False        # letreiro: atravessa a tela da direita para a esquerda
     scroll_secs: float = 6.0    # tempo de uma travessia (repete enquanto o elemento estiver ativo)
+    angle: float = 0.0          # rotação em graus, anti-horária, em torno do centro
+    opacity: float = 1.0        # transparência do elemento inteiro (1 = opaco)
+    bg_opacity: float = 0.6     # opacidade do fundo da faixa (o texto continua opaco)
+    band_width: float = 1.0     # largura da faixa em fração da tela final (1 = de ponta a ponta)
 
     def render_key(self) -> tuple:
         """O que muda o desenho (a posição e o tempo não mudam)."""
-        return (self.kind, self.text, self.size, self.font, self.color, self.outline, self.bg, self.tail)
+        return (self.kind, self.text, self.size, self.font, self.color, self.outline, self.bg, self.tail,
+                self.opacity, self.bg_opacity, self.band_width)
 
     def active_at(self, t: float) -> bool:
         return t >= self.start and (self.end is None or t <= self.end)
@@ -294,9 +299,46 @@ def _render_balloon(ov: Overlay) -> Image.Image:
     return img
 
 
-def render_overlay(ov: Overlay) -> Image.Image:
-    """PNG (RGBA) do elemento, no tamanho em que entra na tela final."""
-    return _render_balloon(ov) if ov.kind == KIND_BALLOON else _render_text(ov)
+def _render_band(ov: Overlay, canvas_w: int | None) -> Image.Image:
+    """Faixa de fundo translúcido com o texto centralizado, em geral de ponta a ponta."""
+    text = _render_text(ov)
+    size = max(4, ov.size)
+    pad_x, pad_y = int(size * 0.6), int(size * 0.35)
+    width = text.width + 2 * pad_x
+    if canvas_w:
+        width = max(width, round(canvas_w * ov.band_width))
+    r, g, b = (int(ov.bg.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+    img = Image.new("RGBA", (width, text.height + 2 * pad_y), (r, g, b, round(255 * ov.bg_opacity)))
+    img.alpha_composite(text, ((width - text.width) // 2, pad_y))
+    return img
+
+
+def render_base(ov: Overlay, canvas_w: int | None = None) -> Image.Image:
+    """Desenho do elemento sem rotação (o `angle` não entra).
+
+    `canvas_w` (largura da tela final) só importa para a faixa, cuja largura é uma fração dela.
+    """
+    if ov.kind == KIND_BALLOON:
+        img = _render_balloon(ov)
+    elif ov.kind == KIND_BAND:
+        img = _render_band(ov, canvas_w)
+    else:
+        img = _render_text(ov)
+    if ov.opacity < 1:
+        img.putalpha(img.getchannel("A").point(lambda a: round(a * max(0.0, ov.opacity))))
+    return img
+
+
+def rotate_image(img: Image.Image, angle: float) -> Image.Image:
+    """Gira em torno do centro, ampliando a imagem para nada ser cortado."""
+    if round(angle, 2) % 360 == 0:
+        return img
+    return img.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+
+
+def render_overlay(ov: Overlay, canvas_w: int | None = None) -> Image.Image:
+    """PNG (RGBA) do elemento, no tamanho em que entra na tela final (já girado)."""
+    return rotate_image(render_base(ov, canvas_w), ov.angle)
 
 
 # --------------------------------------------------------------------------- #
@@ -334,7 +376,7 @@ def build_args(info: MediaInfo, canvas: Canvas, overlays: list[Overlay], tmpdir:
             continue
         n += 1
         png = os.path.join(tmpdir, f"overlay{n}.png")
-        img = render_overlay(ov)
+        img = render_overlay(ov, cw)
         img.save(png)
         inputs += ["-i", png]
 
