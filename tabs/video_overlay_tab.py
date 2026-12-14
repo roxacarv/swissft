@@ -15,7 +15,7 @@ from core.timeutil import format_time, parse_time
 from core.video_overlay import (
     DEFAULT_FONT, KIND_BALLOON, KIND_BAND, KIND_EMOJI, KIND_LABELS, KIND_TEXT, PICKER_EMOJIS, TAILS, Canvas,
     Overlay, available_fonts, build_args, default_size, emoji_available, overlay_x, overlay_y,
-    render_base, render_overlay, rotate_image)
+    SNAP_DISTANCE, snap_axis, render_base, render_overlay, rotate_image)
 from ui import dialogs
 from ui.base_tab import BaseTab, primary_button
 
@@ -100,6 +100,8 @@ class VideoOverlayTab(BaseTab):
         self.sel: int | None = None
         self.t = 0.0
         self.drag: dict | None = None
+        self.v_snap = ctk.BooleanVar(value=True)
+        self.guides: list[tuple[bool, float]] = []  # linhas-guia do ímã: (vertical?, posição no canvas)
         self.loading = False            # true enquanto a interface é preenchida (não regrava o elemento)
         self._frame_job = None
         self._tk_refs: list = []
@@ -161,6 +163,8 @@ class VideoOverlayTab(BaseTab):
         for text, cmd in (("Duplicar", self.duplicate_item), ("Remover", self.remove_item)):
             ctk.CTkButton(row, text=text, fg_color="transparent", border_width=1, text_color=("gray10", "gray90"),
                           command=cmd).pack(side="left", expand=True, fill="x", padx=2)
+        ctk.CTkCheckBox(card, text="Ímã nos limites e no meio do vídeo", variable=self.v_snap).pack(
+            anchor="w", padx=12, pady=(0, 10))
 
         # Propriedades do elemento selecionado
         self.props_card = self.card(panel, "Elemento selecionado")
@@ -235,7 +239,7 @@ class VideoOverlayTab(BaseTab):
         self.canvas.bind("<Button-1>", self.on_press)
         self.canvas.bind("<B1-Motion>", self.on_motion)
         self.canvas.bind("<Motion>", self.on_hover)
-        self.canvas.bind("<ButtonRelease-1>", lambda e: setattr(self, "drag", None))
+        self.canvas.bind("<ButtonRelease-1>", self.on_release)
 
         bar = ctk.CTkFrame(self.body, fg_color="transparent")
         bar.grid(row=1, column=1, sticky="ew", pady=(8, 0))
@@ -561,6 +565,11 @@ class VideoOverlayTab(BaseTab):
                     c.create_text(px, py - 4, anchor="sw", fill="#ffd60a", text="fora do intervalo neste instante")
         # Borda da tela final (útil quando a cor da margem é parecida com o fundo da janela).
         c.create_rectangle(ox, oy, ox + W * s, oy + H * s, outline="#555555")
+        for vertical, pos in self.guides:
+            if vertical:
+                c.create_line(ox + pos * s, oy, ox + pos * s, oy + H * s, fill="#ff2dd0", width=2)
+            else:
+                c.create_line(ox, oy + pos * s, ox + W * s, oy + pos * s, fill="#ff2dd0", width=2)
 
     # -------------------------------------------------------------- Mouse --- #
     @staticmethod
@@ -570,6 +579,13 @@ class VideoOverlayTab(BaseTab):
         a = math.radians(angle)
         dx, dy = fx * hw, fy * hh
         return cx + dx * math.cos(a) + dy * math.sin(a), cy - dx * math.sin(a) + dy * math.cos(a)
+
+    @classmethod
+    def bounds_half(cls, geo) -> tuple[float, float]:
+        """Meias dimensões da caixa (já girada) que envolve o elemento na tela."""
+        pts = [cls.local_to_screen(geo, fx, fy) for fx, fy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        return (max(xs) - min(xs)) / 2, (max(ys) - min(ys)) / 2
 
     def rot_handle(self, geo) -> tuple[float, float]:
         top = self.local_to_screen(geo, 0, -1)
@@ -618,6 +634,21 @@ class VideoOverlayTab(BaseTab):
                      "center": (geo[1], geo[2]),
                      "dist": max(1.0, math.hypot(event.x - geo[1], event.y - geo[2]))}
 
+    def on_release(self, _event):
+        self.drag = None
+        if self.guides:
+            self.guides = []
+            self.redraw()
+
+    def snap_targets(self):
+        """Limites e meio do vídeo (e do canvas inteiro, se houver margens), em pixels do canvas."""
+        canvas, info = self.margins(), self.info
+        W, H = canvas.size_for(info)
+
+        def axis(lo, size, total):
+            return sorted({lo, lo + size / 2, lo + size, 0, total / 2, total})
+        return axis(canvas.left, info.width, W), axis(canvas.top, info.height, H)
+
     def on_motion(self, event):
         ov = self.current()
         if not self.drag or not ov:
@@ -626,9 +657,26 @@ class VideoOverlayTab(BaseTab):
         _, _, s, W, H = self.view
         mode = d["mode"]
         if mode == "move":
+            cx = d["cx"] + (event.x - d["mx"]) / s / W
+            cy = d["cy"] + (event.y - d["my"]) / s / H
+            self.guides = []
+            geo = next((g for g in self._boxes if g[0] == self.sel), None)
+            if self.v_snap.get() and not event.state & 0x4 and geo:  # Ctrl ignora o ímã
+                hx, hy = self.bounds_half(geo)
+                tx, ty = self.snap_targets()
+                threshold = SNAP_DISTANCE / s
+                if not ov.scroll:
+                    hit = snap_axis(cx * W, hx / s, tx, threshold)
+                    if hit:
+                        cx = hit[0] / W
+                        self.guides.append((True, hit[1]))
+                hit = snap_axis(cy * H, hy / s, ty, threshold)
+                if hit:
+                    cy = hit[0] / H
+                    self.guides.append((False, hit[1]))
             if not ov.scroll:  # o letreiro só muda de altura
-                ov.cx = min(1.0, max(0.0, d["cx"] + (event.x - d["mx"]) / s / W))
-            ov.cy = min(1.0, max(0.0, d["cy"] + (event.y - d["my"]) / s / H))
+                ov.cx = min(1.0, max(0.0, cx))
+            ov.cy = min(1.0, max(0.0, cy))
         elif mode == "resize":  # a distância ao centro dá o fator, qualquer que seja a rotação
             dist = math.hypot(event.x - d["center"][0], event.y - d["center"][1])
             ov.size = max(8, min(1000, round(d["size"] * dist / d["dist"])))

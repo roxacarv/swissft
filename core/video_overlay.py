@@ -344,6 +344,22 @@ def render_overlay(ov: Overlay, canvas_w: int | None = None) -> Image.Image:
 # --------------------------------------------------------------------------- #
 # Posição e ffmpeg
 # --------------------------------------------------------------------------- #
+SNAP_DISTANCE = 8  # em pixels da tela
+
+
+def snap_axis(center: float, half: float, targets, threshold: float):
+    """Ímã em um eixo: se a borda de trás, o meio ou a borda da frente do elemento (centro `center`,
+    meia extensão `half`) estiver a `threshold` ou menos de algum alvo, devolve (novo centro, linha alvo).
+    Usa a posição bruta do mouse: quem arrasta além do limite passa direto. Sem ímã devolve None."""
+    best = None  # (distância, deslocamento, alvo)
+    for target in targets:
+        for feature in (center - half, center, center + half):
+            d = target - feature
+            if abs(d) <= threshold and (best is None or abs(d) < best[0]):
+                best = (abs(d), d, target)
+    return None if best is None else (center + best[1], best[2])
+
+
 def overlay_x(ov: Overlay, img_w: int, canvas_w: int, t: float | None = None) -> float:
     """Posição X (canto esquerdo) do elemento; num letreiro depende do instante `t`."""
     if ov.scroll and t is not None and ov.active_at(t):
