@@ -12,6 +12,7 @@ from core.ffmpeg import missing_binaries
 from tabs.config_tab import ConfigTab
 from tabs.image_split_tab import ImageSplitTab
 from tabs.pdf_tab import PDFSplitTab
+from tabs.video_overlay_tab import VideoOverlayTab
 from tabs.video_resize_tab import VideoResizeTab
 from tabs.video_rotate_tab import VideoRotateTab
 from tabs.video_tabs import VideoConvertTab, VideoJoinTab, VideoSplitTab
@@ -21,7 +22,7 @@ from ui.base_tab import AppContext
 from ui.job_runner import JobRunner
 
 TOOLS = [VideoConvertTab, VideoSplitTab, VideoJoinTab, VideoRotateTab,
-         VideoResizeTab, VideoToImagesTab, ImageSplitTab, PDFSplitTab]
+         VideoResizeTab, VideoOverlayTab, VideoToImagesTab, ImageSplitTab, PDFSplitTab]
 
 
 class SwissftApp(ctk.CTk, TkinterDnD.DnDWrapper):
