@@ -13,6 +13,7 @@
 | 🔗 | **Juntar Vídeos** | Emendar vários vídeos na ordem que você escolher |
 | ↪️ | **Rotacionar Vídeo** | Girar ou espelhar com um clique, com prévia na hora |
 | 🖼️ | **Redimensionar (Crop)** | Arrastar um retângulo e manter só aquela área do vídeo |
+| 💬 | **Texto e Emojis** | Escrever texto, balões e emojis em cima do vídeo (fixos ou em letreiro), em qualquer trecho, com margens extras na tela |
 | 🎞️ | **Vídeo → Imagens** | Extrair quadros, escolher os melhores e salvar como PNG |
 | 🧩 | **Dividir Imagem** | Cortar uma imagem em pedaços (grade, tamanho fixo, faixas...). GIFs continuam animados |
 | 📄 | **Dividir PDF** | Selecionar páginas, reordenar e exportar um PDF novo |
